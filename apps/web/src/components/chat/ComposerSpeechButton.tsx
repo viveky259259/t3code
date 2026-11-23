@@ -1,6 +1,6 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { msg, useGT, useMessages } from "gt-react";
-import { CheckIcon, MicIcon, XIcon } from "lucide-react";
+import { CheckIcon, HeadphonesIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type PointerEvent, type ReactElement } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
@@ -132,6 +132,53 @@ export function ComposerSpeechButton(props: {
         className="shrink-0"
       >
         <MicIcon />
+      </Button>
+    </ShortcutTooltip>
+  );
+}
+
+export function ComposerHandsFreeButton(props: {
+  on: boolean;
+  mode: string;
+  countdownSeconds: number | null;
+  disabled?: boolean;
+  onToggle(): void;
+}) {
+  const gt = useGT();
+  const status = !props.on
+    ? null
+    : props.mode === "paused"
+      ? gt("Paused")
+      : props.countdownSeconds !== null
+        ? gt("Sending in {seconds}", { seconds: props.countdownSeconds })
+        : props.mode === "hearing"
+          ? gt("Hearing you")
+          : props.mode === "listening"
+            ? gt("Listening")
+            : gt("Working");
+  const label = !props.on
+    ? gt("Start hands-free voice")
+    : props.mode === "paused"
+      ? gt("Resume hands-free voice")
+      : gt("Stop hands-free voice");
+  return (
+    <ShortcutTooltip label={label} shortcut={null}>
+      <Button
+        type="button"
+        size={status ? "compact" : "icon-sm"}
+        variant="ghost"
+        aria-label={label}
+        aria-pressed={props.on}
+        data-pressed={props.on ? "" : undefined}
+        disabled={props.disabled}
+        onPointerDown={keepFocus}
+        onClick={() => {
+          if (!props.disabled) props.onToggle();
+        }}
+        className="shrink-0"
+      >
+        <HeadphonesIcon />
+        {status}
       </Button>
     </ShortcutTooltip>
   );

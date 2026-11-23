@@ -336,6 +336,10 @@ it("tests the selected model after download and preserves its transcript across 
             input.commitDraft(transcript, { start: transcript.length, end: transcript.length });
           },
           submitAfterDictation: () => {},
+          session: null,
+          createTarget: () => {
+            throw new Error("hands-free is not used here");
+          },
           stop: async () => {},
           cancel: () => {},
           skipPostProcessing: () => {},

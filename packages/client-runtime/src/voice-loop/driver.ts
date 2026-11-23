@@ -111,6 +111,8 @@ export type DriverOptions = {
 export type Driver = {
   dispatch(event: LoopEvent): void;
   getState(): LoopState;
+  /** The state and the time of the step that produced it; stable between steps. */
+  getSnapshot(): { readonly state: LoopState; readonly at: number };
   subscribe(listener: (state: LoopState) => void): () => void;
   dispose(): void;
 };
@@ -125,6 +127,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
   const listeners = new Set<(state: LoopState) => void>();
 
   let state = initialState(options.initialProfile ?? LOCAL_PROFILE, ports.clock.now());
+  let snapshot = { state, at: ports.clock.now() };
   let queue: LoopEvent[] = [];
   let running = false;
   let disposing = false;
@@ -152,6 +155,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
         const next = queue.shift()!;
         const result = step(state, next, ports.clock.now(), config);
         state = result.state;
+        snapshot = { state, at: ports.clock.now() };
         for (const effect of result.effects) {
           try {
             run(effect);
@@ -423,6 +427,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
   return {
     dispatch,
     getState: () => state,
+    getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -3831,6 +3831,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onAdvanceActivePendingUserInput={
                                   onAdvanceActivePendingUserInputStable
                                 }
+                                onRespondToApproval={onRespondToApprovalStable}
                                 onDismissActivePendingUserInput={onDismissUserInputStable}
                                 onPreviousActivePendingUserInputQuestion={
                                   onPreviousActivePendingUserInputQuestionStable

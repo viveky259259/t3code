@@ -558,6 +558,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     freezesEditor: voiceInputBlocksSubmission(state),
     start,
     submitAfterDictation,
+    /** For hands-free mode, which drives this editor's session itself. */
+    session,
+    createTarget,
     stop: useStableCallback(() => (owns && session ? session.stop() : Promise.resolve())),
     cancel: useStableCallback(() => {
       pendingSubmissionRef.current = null;

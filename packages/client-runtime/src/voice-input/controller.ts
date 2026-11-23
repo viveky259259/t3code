@@ -113,11 +113,18 @@ export type VoiceInputControllerDependencies = {
       ) => Promise<string> | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
+  /** Runs on the raw transcript before cleanup; "consumed" skips cleanup and commit. */
+  readonly routeTranscript?: (
+    transcript: string,
+    draft: VoiceDraftSnapshot,
+  ) => "consumed" | "message";
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
   ) => void;
+  /** The span the commit inserted, after spacing, so a caller can extend or remove it. */
+  readonly onCommitted?: (inserted: { readonly start: number; readonly text: string }) => void;
   readonly onStateChange: (state: VoiceInputState) => void;
   /** Resolves error copy in the UI language; English when omitted. */
   readonly resolve?: MFunctionType;
@@ -128,6 +135,7 @@ type TranscriptCommitResult =
       readonly kind: "commit";
       readonly text: string;
       readonly selection: { readonly start: number; readonly end: number };
+      readonly inserted: { readonly start: number; readonly text: string };
     }
   | { readonly kind: "stale" }
   | { readonly kind: "empty" };
@@ -209,6 +217,7 @@ export function resolveTranscriptCommit(
     kind: "commit",
     text: result.text,
     selection: { start: result.cursor, end: result.cursor },
+    inserted: { start, text: insertion },
   };
 }
 
@@ -328,6 +337,11 @@ export class VoiceInputController {
 
   get currentState(): VoiceInputState {
     return this.state;
+  }
+
+  /** Resolves once the current recording has released the microphone. */
+  released(): Promise<void> {
+    return this.sessionToken?.released ?? Promise.resolve();
   }
 
   async start(): Promise<void> {
@@ -473,6 +487,8 @@ export class VoiceInputController {
       case "idle":
         return;
       case "error":
+        // Called from an error callback inside start(), this lets its finally release the mic.
+        this.invalidateOperation();
         this.retryRecording = null;
         this.deleteOwnedRecordings();
         this.setState(IDLE_STATE);
@@ -627,6 +643,13 @@ export class VoiceInputController {
         return;
       }
       if (!this.isCurrent(operationToken)) return;
+      if (
+        transcript.trim().length > 0 &&
+        this.dependencies.routeTranscript?.(transcript, capturedDraft) === "consumed"
+      ) {
+        this.setState(IDLE_STATE);
+        return;
+      }
 
       const postProcessingAbortController = new AbortController();
       const cleanup =
@@ -684,6 +707,7 @@ export class VoiceInputController {
       }
 
       this.dependencies.commitDraft(result.text, result.selection);
+      this.dependencies.onCommitted?.(result.inserted);
       this.setState(IDLE_STATE);
     } catch {
       if (this.isCurrent(operationToken)) {

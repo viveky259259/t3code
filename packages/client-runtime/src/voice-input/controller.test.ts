@@ -227,6 +227,46 @@ describe("environment voice input", () => {
     ]);
     expect(onPostProcessingError).toHaveBeenCalledOnce();
   });
+
+  it("routes the raw transcript before cleanup and reports the inserted span", async () => {
+    const postProcess = vi.fn(async (text: string) => text);
+    const onCommitted = vi.fn();
+    const consumed = createHarness({ postProcess, routeTranscript: () => "consumed" });
+    await consumed.controller.start();
+    await consumed.controller.stop();
+    expect(consumed.commits).toEqual([]);
+    expect(postProcess).not.toHaveBeenCalled();
+    expect(consumed.controller.currentState.phase).toBe("idle");
+
+    const routeTranscript = vi.fn(() => "message" as const);
+    const message = createHarness({ routeTranscript, onCommitted });
+    await message.controller.start();
+    await message.controller.stop();
+    expect(routeTranscript).toHaveBeenCalledWith("new text", expect.anything());
+    expect(message.commits).toHaveLength(1);
+    expect(onCommitted).toHaveBeenCalledWith({ start: 6, text: "new text" });
+  });
+
+  it("releases the microphone when a start error is cancelled from its own callback", async () => {
+    let controller: VoiceInputController | null = null;
+    const failing = createHarness({
+      getTranscriber: () => ({
+        prepare: async () => {
+          throw new Error("prepare failed");
+        },
+      }),
+      onStateChange: (state) => {
+        if (state.phase === "error") controller?.cancel();
+      },
+    });
+    controller = failing.controller;
+    await failing.controller.start();
+    await failing.controller.released();
+
+    const next = createHarness();
+    await next.controller.start();
+    expect(next.recorder.record).toHaveBeenCalledOnce();
+  });
 });
 
 describe("resolveTranscriptCommit", () => {
@@ -276,6 +316,7 @@ describe("resolveTranscriptCommit", () => {
       kind: "commit",
       text: "Fix 🧪 then use the mobile skill please",
       selection: { start: tokenStart + "use the mobile skill".length, end: tokenStart + 20 },
+      inserted: { start: tokenStart, text: "use the mobile skill" },
     });
   });
 

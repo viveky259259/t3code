@@ -56,6 +56,16 @@ export type VoiceInputTarget = {
   readonly readDraft: () => DraftInput | null;
   readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
   readonly readContext: () => VoiceRecordingContext;
+  /** Hands-free mode: raw readings and the routing step, for this target only. */
+  readonly handsFree?: VoiceInputHandsFreeHooks;
+};
+
+export type VoiceInputHandsFreeHooks = {
+  readonly routeTranscript: (transcript: string) => "consumed" | "message";
+  readonly onCommitted: (inserted: { readonly start: number; readonly text: string }) => void;
+  readonly onLevel: (level: number) => void;
+  readonly onText: (text: string) => void;
+  readonly onDurationLimit: () => void;
 };
 
 export type VoiceInputSessionSnapshot = {
@@ -160,10 +170,19 @@ export class VoiceInputSession {
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
-      onLevel: (level) => this.publishActivity({ ...this.activity, level }),
-      onDurationLimit: () => void this.controller.stop(),
+      onLevel: (level) => {
+        this.target?.handsFree?.onLevel(level);
+        this.publishActivity({ ...this.activity, level });
+      },
+      onDurationLimit: () => {
+        const handsFree = this.target?.handsFree;
+        if (handsFree) handsFree.onDurationLimit();
+        else void this.controller.stop();
+      },
       onText: (preview) => {
-        if (!this.disposed) this.publishActivity({ ...this.activity, preview });
+        if (this.disposed) return;
+        if (preview) this.target?.handsFree?.onText(`${preview.committed}${preview.tentative}`);
+        this.publishActivity({ ...this.activity, preview });
       },
       onError: (message, code) => {
         if (!this.disposed) void this.controller.interruptRecording(message, null, code);
@@ -217,7 +236,13 @@ export class VoiceInputSession {
         const draft = target?.readDraft();
         return target && draft ? { ownerKey: target.ownerKey, ...draft } : null;
       },
+      routeTranscript: (transcript, draft) => {
+        const target = this.target;
+        if (target?.ownerKey !== draft.ownerKey || !target.handsFree) return "message";
+        return target.handsFree.routeTranscript(transcript);
+      },
       commitDraft: (text, selection) => this.target?.commitDraft(text, selection),
+      onCommitted: (inserted) => this.target?.handsFree?.onCommitted(inserted),
       onStateChange: (state) => {
         if (this.disposed) return;
         const recordingStartedAt =
@@ -250,6 +275,11 @@ export class VoiceInputSession {
   };
 
   readonly getActivity = (): VoiceInputSessionActivity => this.activity;
+
+  /** Resolves once the current recording has released the microphone. */
+  released(): Promise<void> {
+    return this.controller.released();
+  }
 
   /** Starts recording into `target`, or does nothing while another draft holds the microphone. */
   start(target: VoiceInputTarget): Promise<void> {

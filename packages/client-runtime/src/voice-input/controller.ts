@@ -119,10 +119,11 @@ export type VoiceInputControllerDependencies = {
     draft: VoiceDraftSnapshot,
   ) => "consumed" | "message";
   readonly readDraft: () => VoiceDraftSnapshot | null;
+  /** Returns false when the draft refused the text, so `onCommitted` doesn't report it. */
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
-  ) => void;
+  ) => boolean | void;
   /** The span the commit inserted, after spacing, so a caller can extend or remove it. */
   readonly onCommitted?: (inserted: { readonly start: number; readonly text: string }) => void;
   readonly onStateChange: (state: VoiceInputState) => void;
@@ -706,8 +707,8 @@ export class VoiceInputController {
         return;
       }
 
-      this.dependencies.commitDraft(result.text, result.selection);
-      this.dependencies.onCommitted?.(result.inserted);
+      if (this.dependencies.commitDraft(result.text, result.selection) !== false)
+        this.dependencies.onCommitted?.(result.inserted);
       this.setState(IDLE_STATE);
     } catch {
       if (this.isCurrent(operationToken)) {

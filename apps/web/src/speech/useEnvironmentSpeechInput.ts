@@ -91,10 +91,11 @@ type HookInput = {
   /** False keeps the transcript off the cleanup provider even when cleanup is on; the model test uses it. */
   readonly cleanup?: boolean | undefined;
   readonly readDraft: () => DraftInput;
+  /** Returns false when the editor refused the text. */
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
-  ) => void;
+  ) => boolean | void;
   /** Names the draft in the indicator shown while a recording's editor is off screen. */
   readonly label?: string | null | undefined;
   /** False while the editor stays mounted out of sight, so the indicator still shows. */
@@ -344,8 +345,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           persistent?.commitStoredText(text);
           return;
         }
-        if (latestRef.current.input.disabled) return;
-        latestRef.current.input.commitDraft(text, selection);
+        if (latestRef.current.input.disabled) return false;
+        if (latestRef.current.input.commitDraft(text, selection) === false) return false;
         if (pendingSubmissionRef.current?.ownerKey === owner)
           pendingSubmissionRef.current.text = text;
       },

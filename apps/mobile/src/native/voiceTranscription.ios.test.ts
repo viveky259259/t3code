@@ -92,7 +92,9 @@ function createDictation() {
       selection: { start: 0, end: 0 },
       revision: 1,
     }),
-    commitDraft: (text) => commits.push(text),
+    commitDraft: (text) => {
+      commits.push(text);
+    },
     onStateChange: (state) => {
       if (state.phase === "idle" || state.phase === "error") ended.resolve();
     },

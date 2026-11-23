@@ -167,7 +167,9 @@ describe("global voice input", () => {
       createVoiceInputTarget(
         targetKey,
         () => drafts.get(targetKey) ?? null,
-        (text) => drafts.set(targetKey, text),
+        (text) => {
+          drafts.set(targetKey, text);
+        },
         { start: 15, end: 15 },
       ),
     );

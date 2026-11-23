@@ -69,7 +69,9 @@ function createHarness(
     releaseRecording: async () => undefined,
     deleteRecording: (uri) => deleted.push(uri),
     readDraft: () => currentDraft,
-    commitDraft: (text, selection) => commits.push({ text, selection }),
+    commitDraft: (text, selection) => {
+      commits.push({ text, selection });
+    },
     onStateChange: vi.fn(),
     ...overrides,
   };

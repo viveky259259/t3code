@@ -54,7 +54,7 @@ export type VoiceInputTarget = {
   readonly persistent: boolean;
   readonly open: (() => void) | null;
   readonly readDraft: () => DraftInput | null;
-  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
+  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => boolean | void;
   readonly readContext: () => VoiceRecordingContext;
   /** Hands-free mode: raw readings and the routing step, for this target only. */
   readonly handsFree?: VoiceInputHandsFreeHooks;
@@ -241,7 +241,7 @@ export class VoiceInputSession {
         if (target?.ownerKey !== draft.ownerKey || !target.handsFree) return "message";
         return target.handsFree.routeTranscript(transcript);
       },
-      commitDraft: (text, selection) => this.target?.commitDraft(text, selection),
+      commitDraft: (text, selection) => this.target?.commitDraft(text, selection) ?? false,
       onCommitted: (inserted) => this.target?.handsFree?.onCommitted(inserted),
       onStateChange: (state) => {
         if (this.disposed) return;
@@ -297,8 +297,10 @@ export class VoiceInputSession {
   /** A newly mounted editor for the recording's draft replaces the target that started it. */
   adopt(target: VoiceInputTarget): void {
     if (this.disposed || this.target?.ownerKey !== target.ownerKey) return;
-    this.target = target;
-    this.publish({ ...this.snapshot, target });
+    // A hands-free recording keeps routing through the loop after its editor remounts.
+    const handsFree = target.handsFree ?? this.target.handsFree;
+    this.target = handsFree ? { ...target, handsFree } : target;
+    this.publish({ ...this.snapshot, target: this.target });
   }
 
   stop(): Promise<void> {

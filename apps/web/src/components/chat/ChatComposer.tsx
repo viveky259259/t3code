@@ -147,7 +147,7 @@ import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
 import { handsFreeRequests } from "../../speech/handsFreeRequests";
-import { useHandsFreeLoop } from "../../speech/useHandsFreeLoop";
+import { useHandsFreeDriver, useHandsFreeLoop } from "../../speech/useHandsFreeLoop";
 import { DEFAULT_APPROVAL_OPTIONS } from "./ComposerPendingApprovalActions";
 import {
   ComposerHandsFreeButton,
@@ -1622,6 +1622,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const retainedContextPayloads = useRetainedContextPayloads(composerDraftTargetKey);
 
+  const handsFreeTypingRef = useRef<() => void>(() => {});
   const onPromptChange = (
     nextPrompt: string,
     nextCursor: number,
@@ -1630,6 +1631,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     contextIds: string[],
   ) => {
     refreshWorkspaceSnapshotOnTyping();
+    const choiceOnly =
+      pendingUserInputs.length > 0 &&
+      activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+    // A voice commit echoed back by the editor isn't typing; only a new text is.
+    if (!choiceOnly && nextPrompt !== promptRef.current) handsFreeTypingRef.current();
     if (activePendingProgress?.activeQuestion && pendingUserInputs.length > 0) {
       if (activePendingProgress.activeQuestion.allowCustomAnswer === false) return;
       setComposerCursor(nextCursor);
@@ -1769,6 +1775,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       expectedText?: string;
       expandedCursorAfterReplace?: number;
       focusEditorAfterReplace?: boolean;
+      /** Voice commits aren't typing; every other replacement pauses hands-free. */
+      fromVoice?: boolean;
       citationComment?: {
         start: number;
         sourceAnchor: AssistantCitationSourceAnchor;
@@ -1835,6 +1843,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         composerEditorRef.current?.focusAt(nextCursor);
       });
     }
+    if (!options?.fromVoice) handsFreeTypingRef.current();
     return true;
   };
   const applyPromptReplacementStable = useStableCallback(applyPromptReplacement);
@@ -1862,10 +1871,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
+  const handsFreeBlocked =
+    !canOperateThread || environmentUnavailable !== null || projectSelectionRequired;
+  // Created before the speech input: an open approval disables dictation, not hands-free.
+  const handsFreeLoop = useHandsFreeDriver();
   const dictationDisabled =
-    !canOperateThread ||
-    environmentUnavailable !== null ||
-    projectSelectionRequired ||
+    handsFreeBlocked ||
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
@@ -1874,7 +1885,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectId: activeProjectId,
     projectName,
     ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
-    disabled: dictationDisabled,
+    disabled: handsFreeLoop.on ? handsFreeBlocked : dictationDisabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
     // A question's answer lives only in this composer, so only the thread draft outlives it.
@@ -1913,8 +1924,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const applied = applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
         focusEditorAfterReplace: false,
+        fromVoice: true,
       });
-      if (!applied) return;
+      if (!applied) return false;
       const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);
       setComposerCursor(cursor);
       window.requestAnimationFrame(() => composerEditorRef.current?.focusAt(cursor));
@@ -1924,11 +1936,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const submitComposerRef = useRef<
     (dispatchMode?: ComposerDispatchMode, submissionIntent?: ComposerSubmissionIntent) => void
   >(() => {});
-  const handsFree = useHandsFreeLoop({
+  const handsFreeAvailable = speechInput.session !== null && !handsFreeBlocked && !hiddenThread;
+  const handsFree = useHandsFreeLoop(handsFreeLoop, {
     session: speechInput.session,
     createTarget: speechInput.createTarget,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
-    available: speechInput.available && !dictationDisabled,
+    ownerKey: composerDraftTargetKey,
+    available: handsFreeAvailable,
     requests: handsFreeRequests({
       approvals: pendingApprovals,
       activeQuestion: activePendingProgress?.activeQuestion ?? null,
@@ -1941,23 +1954,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       void applyPromptReplacementStable(start, start + text.length, "", {
         expectedText: text,
         focusEditorAfterReplace: false,
+        fromVoice: true,
       }),
     respondApproval: (requestId, decision) => {
       const approval = pendingApprovals.find((candidate) => candidate.requestId === requestId);
       if (approval) void onRespondToApproval(approval.requestId, decision);
     },
     selectOption: onSelectActivePendingUserInputOption,
-    advance: onAdvanceActivePendingUserInput,
+    advance: (questionId) => {
+      if (activePendingProgress?.activeQuestion?.id === questionId)
+        onAdvanceActivePendingUserInput();
+    },
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- edits made before the hook in render order report typing through this
+  useLayoutEffect(() => {
+    handsFreeTypingRef.current = handsFree.draftEdited;
   });
   // Hands-free listens all the time; the editor stays open until someone speaks.
   const freezesEditor = speechInput.freezesEditor && !handsFree.keepsEditorOpen;
-  const onPromptChangeStable = useStableCallback((...args: Parameters<typeof onPromptChange>) => {
-    // A voice commit echoed back by the editor isn't typing; only a new text is.
-    if (handsFree.on && args[0] !== promptRef.current) handsFree.draftEdited();
-    onPromptChange(...args);
-  });
+  const onPromptChangeStable = useStableCallback(onPromptChange);
   // A compact footer gives the dictation capsule the whole row beside the send button.
-  const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
+  const dictationTakesFooter =
+    isComposerFooterCompact && speechInput.state.phase !== "idle" && !handsFreeLoop.on;
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
   const submissionBlocked = isComposerSubmissionBlocked({
     submissionTarget,
@@ -1980,7 +1998,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
-    disabled: dictationDisabled,
+    disabled: dictationDisabled || handsFree.on,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
@@ -2236,13 +2254,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
   ) => {
-    // Hands-free sends only from listening, after its idle recording is cancelled.
-    if (handsFree.on && handsFree.view.mode !== "paused" && handsFree.view.mode !== "sending") {
+    // Hands-free sends only from listening, after its idle recording is cancelled; its own
+    // send arrives in "sending", after the recording released, so it skips both checks.
+    const handsFreeMode = handsFree.liveMode();
+    if (handsFreeMode !== "off" && handsFreeMode !== "paused" && handsFreeMode !== "sending") {
       event?.preventDefault();
-      if (handsFree.view.mode === "listening") handsFree.manualSend();
+      if (handsFreeMode === "listening") handsFree.manualSend();
       return false;
     }
-    if (voiceInputActive) {
+    if (voiceInputActive && handsFreeMode !== "sending") {
       event?.preventDefault();
       submitAfterDictation(() => submitComposerRef.current(dispatchMode, submissionIntent));
       return false;
@@ -2309,7 +2329,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     submitComposerRef.current = (mode, intent) => submitComposerStable(undefined, mode, intent);
   }, [submitComposerStable]);
   useDictationSubmissionShortcut({
-    enabled: voiceInputActive && !speechInput.preparing,
+    enabled: voiceInputActive && !speechInput.preparing && !handsFree.on,
     formRef: composerFormRef,
     onKeyDown: (event) => {
       const intent = composerSubmissionIntentForKey({
@@ -3928,12 +3948,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechInput.available ? (
+                    {handsFreeAvailable || handsFree.on ? (
                       <ComposerHandsFreeButton
                         on={handsFree.on}
                         mode={handsFree.view.mode}
                         countdownSeconds={handsFree.view.countdownSeconds}
-                        disabled={dictationDisabled}
+                        disabled={handsFreeBlocked}
                         onToggle={handsFree.toggle}
                       />
                     ) : null}

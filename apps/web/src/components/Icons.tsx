@@ -9,6 +9,25 @@ export const UltrafastIcon: Icon = (props) => (
   </svg>
 );
 
+/** Hands-free voice: a microphone sending and hearing sound on both sides. */
+export const HandsFreeVoiceIcon: Icon = (props) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    {...props}
+  >
+    <rect x="9.5" y="3" width="5" height="10" rx="2.5" />
+    <path d="M7 10.5a5 5 0 0 0 10 0" />
+    <path d="M12 15.5V20" />
+    <path d="M4 7.5a7.5 7.5 0 0 0 0 6" />
+    <path d="M20 7.5a7.5 7.5 0 0 1 0 6" />
+  </svg>
+);
+
 export const FinderIcon: Icon = (props) => (
   <svg viewBox="0 0 24 24" fill="none" {...props}>
     <rect x="2" y="2" width="20" height="20" rx="4" fill="#36A9F5" />

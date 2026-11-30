@@ -5,7 +5,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { getEnvironmentSpeechModels } from "@t3tools/client-runtime/voice-input";
+import { getEnvironmentSpeechModels, voiceStore } from "@t3tools/client-runtime/voice-input";
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
@@ -33,6 +33,7 @@ import { writeBrowserClientSettings } from "../clientPersistenceStorage";
 
 const mocks = vi.hoisted(() => ({
   voice: undefined as unknown as ReturnType<typeof useEnvironmentSpeechInput>,
+  voices: {} as Record<string, ReturnType<typeof useEnvironmentSpeechInput>>,
   settings: {} as Record<string, unknown>,
   connected: new Set<string>(),
   voiceCapable: new Set<string>(),
@@ -42,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
   statusUnavailable: false,
+  statusGate: null as Deferred.Deferred<void> | null,
+  statusInterrupted: 0,
   statusTier: "accelerated" as "cpu" | "accelerated",
   modelState: "ready" as "ready" | "missing-model",
   statusModelId: "test-model",
@@ -123,22 +126,34 @@ vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
 vi.mock("@t3tools/client-runtime/voice-input", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/voice-input")>()),
   getEnvironmentSpeechStatus: (prepared: PreparedConnection) =>
-    Effect.sync(() => {
-      mocks.statusRequests.push(prepared.environmentId);
-      if (mocks.statusUnavailable) throw new Error("Temporarily offline");
-      return {
-        supported: true,
-        state: mocks.modelState,
-        modelId: mocks.statusModelId,
-        model: "Test",
-        size: 1,
-        supportsStreaming: false,
-        supportsTranslation: false,
-        acceleration: "auto",
-        benchmarkTier: mocks.statusTier,
-        modelUnloadTimeout: "min_15",
-        gpuDevices: [],
-      };
+    Effect.suspend(() => {
+      const status = Effect.sync(() => {
+        mocks.statusRequests.push(prepared.environmentId);
+        if (mocks.statusUnavailable) throw new Error("Temporarily offline");
+        return {
+          supported: true,
+          state: mocks.modelState,
+          modelId: mocks.statusModelId,
+          model: "Test",
+          size: 1,
+          supportsStreaming: false,
+          supportsTranslation: false,
+          acceleration: "auto",
+          benchmarkTier: mocks.statusTier,
+          modelUnloadTimeout: "min_15",
+          gpuDevices: [],
+        };
+      });
+      const gate = mocks.statusGate;
+      if (!gate) return status;
+      return Deferred.await(gate).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            mocks.statusInterrupted += 1;
+          }),
+        ),
+        Effect.andThen(status),
+      );
     }),
   downloadEnvironmentSpeechModel: (_prepared: PreparedConnection, modelId: string) =>
     Effect.promise(async () => {
@@ -229,6 +244,9 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.prepared.clear();
   mocks.statusRequests = [];
   mocks.statusUnavailable = false;
+  mocks.statusGate = null;
+  mocks.statusInterrupted = 0;
+  mocks.voices = {};
   mocks.modelState = "ready";
   mocks.statusTier = "accelerated";
   mocks.statusModelId = "test-model";
@@ -288,6 +306,7 @@ function Probe(props: {
   });
   useLayoutEffect(() => {
     mocks.voice = value;
+    mocks.voices[props.ownerKey ?? "draft"] = value;
   });
   return props.showWizard ? (
     <VoiceInputSetup
@@ -463,27 +482,108 @@ it.each([
 it("finishes an off-screen recording with the keyboard while Settings is open", async () => {
   setup({ destination: "env-a" });
   mocks.storedDraft = "Earlier text";
-  await using screen = await render(
+  const view = (settingsOpen: boolean) => (
     <>
-      <Probe ownerKey="thread-a" persistent />
+      {settingsOpen ? (
+        <AppRouteModal label="Settings">
+          <button type="button">Settings control</button>
+        </AppRouteModal>
+      ) : (
+        <Probe ownerKey="thread-a" persistent />
+      )}
       <GlobalVoiceInputIndicator />
-    </>,
+    </>
   );
+  await using screen = await render(view(false));
   await act(() => mocks.voice.start());
-  await screen.rerender(
-    <>
-      <AppRouteModal label="Settings">
-        <button type="button">Settings control</button>
-      </AppRouteModal>
-      <GlobalVoiceInputIndicator hidden />
-    </>,
-  );
+  await screen.rerender(view(true));
   await expect.element(page.getByRole("dialog", { name: "Settings" })).toHaveFocus();
+  // The one indicator moves into the modal, since the page behind it is inert.
+  expect(document.querySelectorAll('[aria-label="Finish voice input"]')).toHaveLength(1);
   await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
   await expect.element(page.getByRole("button", { name: "Finish voice input" })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(mocks.storedDraft).toBe("Earlier text dictated"));
 });
+
+it("clears a finished recording's owner but keeps a failure until it is dismissed", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = ["dictated", new Error("inference failed")];
+  await using _screen = await render(<Probe />);
+  const session = mocks.voice.session!;
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  // No editor closure outlives the recording.
+  expect(session.getSnapshot().target).toBeNull();
+  expect(session.ownerKey).toBeNull();
+  expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(voiceStore.getSnapshot().recordings.get("draft")).toMatchObject({
+    phase: "error",
+    errorAction: "retry",
+  });
+  expect(session.ownerKey).toBe("draft");
+  await act(() => mocks.voice.cancel());
+  expect(session.ownerKey).toBeNull();
+  expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+});
+
+it("shows a draft waiting for its status probe as busy to every other editor", async () => {
+  setup({ destination: "env-a" });
+  await using _screen = await render(
+    <>
+      <Probe ownerKey="a" />
+      <Probe ownerKey="b" />
+    </>,
+  );
+  await vi.waitFor(() => expect(mocks.voices.b?.available).toBe(true));
+  const gate = Deferred.makeUnsafe<void>();
+  mocks.statusGate = gate;
+  let starting!: Promise<void>;
+  await act(() => {
+    starting = mocks.voices.a!.start();
+  });
+  expect(mocks.voices.a!.state.phase).toBe("preparing");
+  expect(mocks.voices.b!.available).toBe(false);
+  expect(mocks.voices.b!.state.phase).toBe("idle");
+  await act(() => mocks.voices.b!.start());
+  Deferred.doneUnsafe(gate, Effect.void);
+  await act(() => starting);
+  expect(mocks.voices.a!.state.phase).toBe("recording");
+  expect(mocks.voices.b!.available).toBe(false);
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+});
+
+it.each(["cancels", "switches the editor to another draft", "closes the editor"] as const)(
+  "stops the status probe and the wait when the user %s",
+  async (action) => {
+    setup({ destination: "env-a" });
+    const view = (ownerA: string | null) => (
+      <>
+        {ownerA ? <Probe ownerKey={ownerA} /> : null}
+        <Probe ownerKey="b" />
+      </>
+    );
+    await using screen = await render(view("a"));
+    await vi.waitFor(() => expect(mocks.voices.b?.available).toBe(true));
+    const gate = Deferred.makeUnsafe<void>();
+    mocks.statusGate = gate;
+    let starting!: Promise<void>;
+    await act(() => {
+      starting = mocks.voices.a!.start();
+    });
+    if (action === "cancels") await act(() => mocks.voices.a!.cancel());
+    else await screen.rerender(view(action === "closes the editor" ? null : "a2"));
+    await vi.waitFor(() => expect(mocks.statusInterrupted).toBe(1));
+    expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+    expect(mocks.voices.b!.available).toBe(true);
+    Deferred.doneUnsafe(gate, Effect.void);
+    await act(() => starting);
+    expect(mocks.microphoneRequests).toEqual([]);
+  },
+);
 
 it("reopens setup after reconnecting during a download and ignores its stale completion", async () => {
   setup({ destination: "env-a" });

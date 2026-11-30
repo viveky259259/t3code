@@ -4,9 +4,10 @@ import {
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
+  ownerState,
   selectEnvironmentSpeechModel,
   voiceInputBlocksSubmission,
-  type VoiceInputState,
+  voiceStore,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { AuthOrchestrationOperateScope, CLOUD_SPEECH_LABELS } from "@t3tools/contracts";
@@ -38,15 +39,13 @@ import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import { useAudioChoice } from "./voiceConsent";
 import {
-  IDLE_VOICE_STATE,
   presentVoiceOwner,
   useRetainedVoiceInputSession,
   useVoiceInputSessionActivity,
-  useVoiceInputSessionSnapshot,
   type VoiceInputTarget,
 } from "./voiceInputSession";
+import { useVoiceState } from "./useVoiceState";
 
-const WAITING_STATE: VoiceInputState = { phase: "preparing", error: null, errorAction: null };
 const INITIAL_SETUP = {
   open: false,
   step: 0,
@@ -59,10 +58,13 @@ const INITIAL_SETUP = {
 
 // Every mounted editor shares one status probe per destination; starting a recording refreshes it.
 const statusProbes = new WeakMap<PreparedConnection, Promise<EnvironmentSpeechStatus>>();
-function probeSpeechStatus(prepared: PreparedConnection, refresh = false) {
+function probeSpeechStatus(
+  prepared: PreparedConnection,
+  refresh?: { readonly signal?: AbortSignal },
+) {
   const cached = refresh ? undefined : statusProbes.get(prepared);
   if (cached) return cached;
-  const probe = runEnvironmentSpeech(getEnvironmentSpeechStatus(prepared));
+  const probe = runEnvironmentSpeech(getEnvironmentSpeechStatus(prepared), refresh);
   statusProbes.set(prepared, probe);
   probe.catch(() => {
     if (statusProbes.get(prepared) === probe) statusProbes.delete(prepared);
@@ -177,7 +179,6 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     readonly prepared: PreparedConnection;
     readonly value: EnvironmentSpeechStatus | null;
   } | null>(null);
-  const [queuedStart, setQueuedStart] = useState<PreparedConnection | null>(null);
   const [setup, setSetup] = useState(INITIAL_SETUP);
   const [previousDestination, setPreviousDestination] = useState({ prepared, grantId });
   const [previousOwner, setPreviousOwner] = useState({
@@ -187,24 +188,20 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   if (previousDestination.prepared !== prepared || previousDestination.grantId !== grantId) {
     setPreviousDestination({ prepared, grantId });
     setSetup(INITIAL_SETUP);
-    setQueuedStart(null);
   }
   if (previousOwner.key !== input.ownerKey || previousOwner.disabled !== input.disabled) {
     setPreviousOwner({ key: input.ownerKey, disabled: input.disabled });
-    setQueuedStart(null);
     setSetup(INITIAL_SETUP);
   }
 
   const session = useRetainedVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
-  const snapshot = useVoiceInputSessionSnapshot(session);
-  const owns = snapshot.target?.ownerKey === input.ownerKey;
-  const activity = useVoiceInputSessionActivity(session, input.ownerKey);
-  const state: VoiceInputState =
-    queuedStart === prepared && prepared ? WAITING_STATE : owns ? snapshot.state : IDLE_VOICE_STATE;
-  // One microphone: another draft's recording leaves this editor without voice input until it ends.
-  const busyElsewhere = !owns && voiceInputBlocksSubmission(snapshot.state);
+  // One microphone: another draft's recording, or its start, leaves this editor without voice input.
+  const { owns, state, busyElsewhere, startedAt } = useVoiceState(input.ownerKey);
+  const activity = useVoiceInputSessionActivity(owns ? session : null);
 
   const startRequestRef = useRef(0);
+  // Aborts the status probe a start is waiting on and clears its shared waiting state.
+  const waitingRef = useRef<AbortController | null>(null);
   const pendingSubmissionRef = useRef<{
     ownerKey: string;
     submit: (text: string) => void;
@@ -223,6 +220,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       mountedRef.current = false;
       pendingSubmissionRef.current = null;
       startRequestRef.current += 1;
+      waitingRef.current?.abort();
       session?.ownerChanged(latestRef.current.input.ownerKey);
     };
   }, [session]);
@@ -287,8 +285,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     previousOwnerRef.current = input.ownerKey;
     pendingSubmissionRef.current = null;
     startRequestRef.current += 1;
+    waitingRef.current?.abort();
     if (previous !== input.ownerKey) session?.ownerChanged(previous);
-    else if (session?.ownerKey === input.ownerKey) session.cancel();
+    else if (ownerState(voiceStore.getSnapshot(), input.ownerKey).owns) session?.cancel();
   }, [input.ownerKey, input.disabled, session]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- delivers a queued submission only after the transcript has committed to the draft
@@ -308,8 +307,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       return;
     }
     if (pendingSubmissionRef.current) return;
-    pendingSubmissionRef.current = { ownerKey: latestRef.current.input.ownerKey, submit };
-    if (session.state.phase === "recording") void session.stop();
+    const owner = latestRef.current.input.ownerKey;
+    pendingSubmissionRef.current = { ownerKey: owner, submit };
+    if (ownerState(voiceStore.getSnapshot(), owner).phase === "recording") void session.stop();
   });
 
   const createTarget = useStableCallback((): VoiceInputTarget => {
@@ -356,8 +356,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a remounted editor takes over its draft's running recording so a queued Send still sees the transcript
   useEffect(() => {
-    if (session?.ownerKey === input.ownerKey && voiceInputBlocksSubmission(session.state))
-      session.adopt(createTarget());
+    const live = ownerState(voiceStore.getSnapshot(), input.ownerKey);
+    if (live.owns && live.phase !== "error") session?.adopt(createTarget());
   }, [session, input.ownerKey, createTarget]);
   const loadSetupCatalog = useStableCallback(
     async (
@@ -415,13 +415,21 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       latestRef.current.input.ownerKey === owner &&
       !latestRef.current.input.disabled;
     setSetup(INITIAL_SETUP);
-    setQueuedStart(prepared);
+    waitingRef.current?.abort();
+    const waiting = new AbortController();
+    waitingRef.current = waiting;
+    waiting.signal.addEventListener(
+      "abort",
+      voiceStore.markWaiting(owner, latestRef.current.input.label ?? null),
+      { once: true },
+    );
+    const doneWaiting = () => waiting.abort();
     let latestStatus: EnvironmentSpeechStatus;
     try {
-      latestStatus = await probeSpeechStatus(prepared, true);
+      latestStatus = await probeSpeechStatus(prepared, { signal: waiting.signal });
     } catch (error) {
+      doneWaiting();
       if (!stillCurrent()) return;
-      setQueuedStart(null);
       toastManager.add({
         type: "error",
         title: m(msg("Could not start voice input")),
@@ -429,13 +437,17 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       });
       return;
     }
-    if (!stillCurrent()) return;
+    if (!stillCurrent()) {
+      doneWaiting();
+      return;
+    }
     setStatus({ prepared, value: latestStatus });
-    setQueuedStart(null);
     if (latestStatus.supported && latestStatus.state === "missing-model") {
+      doneWaiting();
       return loadSetupCatalog(prepared, latestStatus.modelId, latestStatus.benchmarkTier, request);
     }
     if (!latestStatus.supported) {
+      doneWaiting();
       toastManager.add({
         type: "error",
         title: m(msg("Voice input is not available")),
@@ -443,7 +455,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       });
       return;
     }
-    await session.start(createTarget());
+    // Start first, so other editors see this draft busy without a gap.
+    const started = session.start(createTarget());
+    doneWaiting();
+    await started;
   });
 
   const downloadSetupModel = useStableCallback(async () => {
@@ -473,7 +488,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         }
       }
       if (request !== startRequestRef.current) return;
-      const next = await probeSpeechStatus(prepared, true);
+      const next = await probeSpeechStatus(prepared, {});
       if (request !== startRequestRef.current) return;
       setStatus({ prepared, value: next });
       const ready =
@@ -553,10 +568,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     preview:
       state.phase === "recording" || state.phase === "transcribing" ? activity.preview : null,
     level: activity.level,
-    recordingStartedAt: owns ? snapshot.recordingStartedAt : null,
+    recordingStartedAt: startedAt,
     preparing: state.phase === "preparing",
     blocksSubmission: voiceInputBlocksSubmission(state),
     freezesEditor: voiceInputBlocksSubmission(state),
+    ownerKey: input.ownerKey,
     start,
     submitAfterDictation,
     /** For hands-free mode, which drives this editor's session itself. */
@@ -566,7 +582,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     cancel: useStableCallback(() => {
       pendingSubmissionRef.current = null;
       startRequestRef.current += 1;
-      setQueuedStart(null);
+      waitingRef.current?.abort();
       setSetup(INITIAL_SETUP);
       if (owns) session?.cancel();
     }),

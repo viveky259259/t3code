@@ -51,3 +51,13 @@ export {
   type VoiceTranscriptionErrorCode,
   type VoiceTranscriptionOptions,
 } from "./transcription.ts";
+export {
+  blockingOwner,
+  ownerState,
+  voiceStore,
+  type VoiceOwnerState,
+  type VoiceRecording,
+  type VoiceRecordingReport,
+  type VoiceStore,
+  type VoiceStoreSnapshot,
+} from "./voiceStore.ts";

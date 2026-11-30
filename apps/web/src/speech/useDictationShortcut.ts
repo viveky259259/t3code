@@ -1,4 +1,8 @@
-import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import {
+  blockingOwner,
+  voiceStore,
+  type VoiceInputState,
+} from "@t3tools/client-runtime/voice-input";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { useEffect, useRef, type RefObject } from "react";
 
@@ -14,6 +18,7 @@ function shouldFinishDictationOnRelease(mode: "auto" | "hold" | "toggle", elapse
 }
 
 type SpeechActions = {
+  ownerKey: string;
   available: boolean;
   state: VoiceInputState;
   start(): Promise<void>;
@@ -48,10 +53,8 @@ const shortcutTargets = new Map<symbol, () => ShortcutInput>();
 
 function ownsShortcut(id: symbol) {
   const entries = [...shortcutTargets];
-  const busy = entries.find(([, read]) => {
-    const phase = read().speech.state.phase;
-    return phase !== "idle" && phase !== "error";
-  });
+  const blocking = blockingOwner(voiceStore.getSnapshot());
+  const busy = entries.find(([, read]) => blocking !== null && read().speech.ownerKey === blocking);
   if (busy) return busy[0] === id;
   const focused =
     entries.find(([, read]) => read().ownsFocus?.()) ??

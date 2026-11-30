@@ -1,5 +1,7 @@
 import { useGT } from "gt-react";
+import { createPortal } from "react-dom";
 import { useVoiceTranscriptionDestination } from "../../speech/useEnvironmentSpeechInput";
+import { useVoiceState } from "../../speech/useVoiceState";
 import {
   useRetainedVoiceInputSession,
   useVoiceInputSessionActivity,
@@ -8,24 +10,26 @@ import {
 } from "../../speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
+import { useVoiceIndicatorSlot } from "./voiceIndicatorSlot";
 
 /**
  * Keeps the chosen destination's dictation alive across navigation and, while the draft it
  * records into is off screen, shows it so it can be finished, cancelled, or returned to.
  */
-export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean }) {
+export function GlobalVoiceInputIndicator() {
   const gt = useGT();
   const { prepared, grantId, cloudProvider, cloudModel } = useVoiceTranscriptionDestination();
   const session = useRetainedVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
-  const { state, target, recordingStartedAt } = useVoiceInputSessionSnapshot(session);
-  const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
-  const { level } = useVoiceInputSessionActivity(
-    hidden || presented ? null : session,
-    target?.ownerKey ?? null,
-  );
-  if (hidden || !session || !target || state.phase === "idle" || presented) return null;
+  const { target } = useVoiceInputSessionSnapshot(session);
+  const ownerKey = target?.ownerKey ?? null;
+  const voice = useVoiceState(ownerKey);
+  const presented = useVoiceOwnerPresented(ownerKey);
+  const slot = useVoiceIndicatorSlot();
+  const shown = session !== null && target !== null && voice.owns && !presented;
+  const { level } = useVoiceInputSessionActivity(shown ? session : null);
+  if (!shown) return null;
 
-  return (
+  const indicator = (
     <div className="pointer-events-none fixed inset-x-0 top-3 z-100 flex justify-center px-4">
       <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full bg-popover p-0.5 shadow-lg/5 [-webkit-app-region:no-drag]">
         <Button
@@ -36,13 +40,13 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
           onClick={() => target.open?.()}
           className="min-w-0 shrink"
         >
-          <span className="truncate">{target.label ?? gt("Untitled thread")}</span>
+          <span className="truncate">{voice.label ?? gt("Untitled thread")}</span>
         </Button>
         <ComposerSpeechRecordingPill
-          state={state}
+          state={voice.state}
           progress={null}
           level={level}
-          recordingStartedAt={recordingStartedAt}
+          recordingStartedAt={voice.startedAt}
           onStart={() => void session.start(target)}
           onStop={() => void session.stop()}
           onCancel={() => session.cancel()}
@@ -51,4 +55,5 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
       </div>
     </div>
   );
+  return slot ? createPortal(indicator, slot) : indicator;
 }

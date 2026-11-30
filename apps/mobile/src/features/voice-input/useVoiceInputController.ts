@@ -1,15 +1,11 @@
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useRef } from "react";
-import {
-  voiceInputBlocksSubmission,
-  type VoiceInputState,
-} from "@t3tools/client-runtime/voice-input";
+import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { createVoiceInputTarget } from "./voiceInputSession";
-
-const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
+import { useVoiceState } from "./useVoiceState";
 
 export function useVoiceInputController(input: {
   readonly ownerKey: string | null;
@@ -22,6 +18,7 @@ export function useVoiceInputController(input: {
 }) {
   const global = useGlobalVoiceInput();
   const { session } = global;
+  const voice = useVoiceState(input.ownerKey);
   const latestInput = useRef(input);
   // oxlint-disable-next-line react/refs -- Transcription finishes asynchronously and must reach the composer's current selection setter, not the one captured at start.
   latestInput.current = input;
@@ -33,14 +30,14 @@ export function useVoiceInputController(input: {
       mounted.current = false;
     };
   }, []);
+  const { ownerKey } = input;
 
   useFocusEffect(
     useCallback(() => {
-      const ownerKey = input.ownerKey;
       if (!ownerKey) return;
       session.setOwnerFocused(ownerKey, true);
       return () => session.setOwnerFocused(ownerKey, false);
-    }, [input.ownerKey, session]),
+    }, [ownerKey, session]),
   );
 
   const start = useCallback(() => {
@@ -61,18 +58,17 @@ export function useVoiceInputController(input: {
       label: captured.label,
     });
   }, [session]);
-  const state = global.ownerKey === input.ownerKey ? global.state : IDLE_STATE;
-  const isBusy = voiceInputBlocksSubmission(state);
+  const isBusy = voiceInputBlocksSubmission(voice.state);
   return {
-    isAvailable: global.isAvailable && (!global.isBusy || global.ownerKey === input.ownerKey),
-    state,
+    isAvailable: global.isAvailable && !voice.busyElsewhere,
+    state: voice.state,
     audioLevels: global.audioLevels,
     elapsedSeconds: global.elapsedSeconds,
     isBusy,
     freezesEditor: isBusy,
     blocksSubmission: isBusy,
     start,
-    stop: global.stop,
-    cancel: global.cancel,
+    stop: () => session.stop(ownerKey),
+    cancel: () => session.cancel(ownerKey),
   };
 }

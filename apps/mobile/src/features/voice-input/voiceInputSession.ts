@@ -2,6 +2,7 @@ import {
   VOICE_RECORDING_LIMIT_SECONDS,
   VoiceInputController,
   voiceInputBlocksSubmission,
+  voiceStore,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputPhase,
@@ -12,7 +13,6 @@ import { m } from "../../i18n/messages";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 
 const VOICE_METERING_INTERVAL_MS = 80;
-const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE_COUNT).fill(0);
 
 export type VoiceInputTarget = {
@@ -22,10 +22,8 @@ export type VoiceInputTarget = {
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
 };
 
+/** Presentation only; who owns the recording and its phase are read from `voiceStore`. */
 export type VoiceInputSnapshot = {
-  readonly state: VoiceInputState;
-  readonly ownerKey: string | null;
-  readonly label: string | null;
   readonly elapsedSeconds: number;
   readonly focusedOwners: ReadonlySet<string>;
 };
@@ -64,21 +62,18 @@ export function createVoiceInputTarget(
 }
 
 /**
- * The app's single voice input: it owns the controller, the recording-only
- * side effects (keep-awake, metering) and publishes what the UI renders.
+ * The app's single voice input: it owns the controller and the recording-only side effects
+ * (keep-awake, metering), and reports the recording to `voiceStore` under its draft's owner.
  */
 export class VoiceInputSession {
   readonly controller: VoiceInputController;
   private readonly dependencies: VoiceInputSessionDependencies;
   private target: VoiceInputTarget | null = null;
   private startText: string | null = null;
-  private snapshot: VoiceInputSnapshot = {
-    state: IDLE_STATE,
-    ownerKey: null,
-    label: null,
-    elapsedSeconds: 0,
-    focusedOwners: new Set(),
-  };
+  private snapshot: VoiceInputSnapshot = { elapsedSeconds: 0, focusedOwners: new Set() };
+  private phase: VoiceInputPhase = "idle";
+  private recordingStartedAt: number | null = null;
+  private disposed = false;
   private readonly listeners = new Set<() => void>();
   private audioLevels = SILENT_LEVELS;
   private releaseKeepAwake: (() => void) | null = null;
@@ -95,16 +90,10 @@ export class VoiceInputSession {
         const draft = this.target?.readDraft() ?? null;
         return draft?.text === this.startText ? draft : null;
       },
-      commitDraft: (text, selection) => this.target?.commitDraft(text, selection),
+      // Only an explicit false means the draft refused the text; void is a normal commit.
+      commitDraft: (text, selection) =>
+        this.target ? this.target.commitDraft(text, selection) : false,
     });
-  }
-
-  get ownerKey(): string | null {
-    return this.target?.ownerKey ?? null;
-  }
-
-  get label(): string | null {
-    return this.target?.label ?? null;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -122,16 +111,25 @@ export class VoiceInputSession {
     this.publish({ ...this.snapshot, focusedOwners });
   }
 
-  cancel(ownerKey: string | null): void {
-    if (ownerKey !== null && this.ownerKey === ownerKey) this.controller.cancel();
+  /** Each of these acts only while `ownerKey`'s draft holds the recording. */
+  stop(ownerKey: string | null): Promise<void> {
+    return this.owns(ownerKey) ? this.controller.stop() : Promise.resolve();
   }
 
-  retry(): Promise<void> {
-    return this.target ? this.start(this.target) : Promise.resolve();
+  cancel(ownerKey: string | null): void {
+    if (this.owns(ownerKey)) this.controller.cancel();
+  }
+
+  retry(ownerKey: string | null): Promise<void> {
+    const target = this.target;
+    if (!target || !this.owns(ownerKey) || this.controller.currentState.phase !== "error")
+      return Promise.resolve();
+    return this.start(target);
   }
 
   start(target: VoiceInputTarget): Promise<void> {
-    if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
+    if (this.disposed || voiceInputBlocksSubmission(this.controller.currentState))
+      return Promise.resolve();
     this.target = target;
     this.startText = target.readDraft()?.text ?? null;
     return this.controller.start();
@@ -139,12 +137,22 @@ export class VoiceInputSession {
 
   dispose(): void {
     this.controller.dispose();
+    this.disposed = true;
     this.stopRecordingActivity();
+    this.target = null;
+    this.startText = null;
+    voiceStore.report(this, null);
     this.listeners.clear();
   }
 
+  private owns(ownerKey: string | null): boolean {
+    return ownerKey !== null && this.target?.ownerKey === ownerKey;
+  }
+
   private handleStateChange(state: VoiceInputState): void {
-    const previousPhase = this.snapshot.state.phase;
+    if (this.disposed) return;
+    const previousPhase = this.phase;
+    this.phase = state.phase;
     let elapsedSeconds = this.snapshot.elapsedSeconds;
     if (state.phase !== previousPhase) {
       if (previousPhase === "recording") this.stopRecordingActivity();
@@ -153,16 +161,35 @@ export class VoiceInputSession {
         elapsedSeconds = 0;
       }
     }
-    this.publish({
-      ...this.snapshot,
-      state,
-      ownerKey: this.ownerKey,
-      label: this.label,
-      elapsedSeconds,
-    });
+    this.recordingStartedAt =
+      state.phase === "recording" ? (this.recordingStartedAt ?? Date.now()) : null;
+    if (elapsedSeconds !== this.snapshot.elapsedSeconds)
+      this.publish({ ...this.snapshot, elapsedSeconds });
+    this.report(state);
+    // An error keeps its draft for Retry; once idle, no editor closure outlives the recording.
+    if (state.phase === "idle") {
+      this.target = null;
+      this.startText = null;
+    }
     if (state.phase === "recording" && previousPhase !== "recording") {
       this.startRecordingActivity();
     }
+  }
+
+  private report(state: VoiceInputState): void {
+    const target = this.target;
+    voiceStore.report(
+      this,
+      target && {
+        ownerKey: target.ownerKey,
+        phase: state.phase,
+        error: state.error,
+        errorCode: state.errorCode ?? null,
+        errorAction: state.errorAction,
+        startedAt: this.recordingStartedAt,
+        label: target.label ?? null,
+      },
+    );
   }
 
   private startRecordingActivity(): void {

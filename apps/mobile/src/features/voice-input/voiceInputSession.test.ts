@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { PreparedVoiceTranscription } from "@t3tools/client-runtime/voice-input";
+import {
+  ownerState,
+  voiceStore,
+  type PreparedVoiceTranscription,
+} from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
@@ -24,6 +28,9 @@ import {
   type VoiceInputSessionDependencies,
   type VoiceRecordingSample,
 } from "./voiceInputSession";
+
+// Sessions report to the window's one voice store, so each test starts with none reporting.
+const sessions: VoiceInputSession[] = [];
 
 function createSession(
   overrides?: Partial<
@@ -58,11 +65,15 @@ function createSession(
     keepAwake,
     ...overrides,
   });
+  sessions.push(session);
   return { session, recorder, prepare, keepAwake, releaseKeepAwake, publishAudioLevels };
 }
 
 describe("global voice input", () => {
-  beforeEach(() => resetVoiceInputGlobalsForTests());
+  beforeEach(() => {
+    for (const session of sessions.splice(0)) session.dispose();
+    resetVoiceInputGlobalsForTests();
+  });
 
   it.each(["retry", "takeover"])(
     "handles failed deactivation with %s without notifying a released owner",
@@ -219,7 +230,8 @@ describe("global voice input", () => {
       await session.start(
         createVoiceInputTarget("second", () => "second", secondCommit, { start: 6, end: 6 }),
       );
-      expect(session.ownerKey).toBe("first");
+      expect(ownerState(voiceStore.getSnapshot(), "first").owns).toBe(true);
+      expect(ownerState(voiceStore.getSnapshot(), "second").busyElsewhere).toBe(true);
       expect(session.controller.currentState.phase).toBe(phase);
       expect(prepare).toHaveBeenCalledTimes(1);
       preparation.resolve({ locale: "en-US", transcribe: async () => "spoken text" });
@@ -255,11 +267,16 @@ describe("global voice input", () => {
     const commit = vi.fn();
     await session.start(createVoiceInputTarget("first", () => text, commit, { start: 5, end: 5 }));
     expect(session.controller.currentState.phase).toBe("error");
+    expect(ownerState(voiceStore.getSnapshot(), "first").phase).toBe("error");
     text = "first draft";
-    await session.retry();
+    await session.retry("second");
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await session.retry("first");
     await session.controller.stop();
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(commit).toHaveBeenCalledWith("first spoken text draft", { start: 17, end: 17 });
+    await session.retry("first");
+    expect(prepare).toHaveBeenCalledTimes(2);
   });
 
   it("finishes the original draft at the recording limit while it is off screen", async () => {
@@ -298,16 +315,17 @@ describe("global voice input", () => {
     expect(commit).not.toHaveBeenCalled();
   });
 
-  it("keeps another prompt's recording when a queued edit is discarded", async () => {
+  it("keeps another prompt's recording when a queued edit is discarded or stopped", async () => {
     const { session, recorder } = createSession();
     const commit = vi.fn();
     await session.start(
       createVoiceInputTarget("other prompt", () => "hello", commit, { start: 5, end: 5 }),
     );
     session.cancel("thread~queued-edit~run");
+    await session.stop("thread~queued-edit~run");
     expect(recorder.stop).not.toHaveBeenCalled();
     expect(session.controller.currentState.phase).toBe("recording");
-    await session.controller.stop();
+    await session.stop("other prompt");
     expect(commit).toHaveBeenCalledWith("hello spoken text", { start: 17, end: 17 });
   });
 
@@ -340,6 +358,51 @@ describe("global voice input", () => {
     expect(nextCommit).toHaveBeenCalledWith("second spoken text", { start: 18, end: 18 });
   });
 
+  it("reports its recording to the voice store and forgets its draft once idle", async () => {
+    const { session, prepare } = createSession();
+    const commit = vi.fn();
+    const label = "Fix the build";
+    await session.start({
+      ...createVoiceInputTarget("first", () => "first", commit, { start: 5, end: 5 }),
+      label,
+    });
+    expect(voiceStore.getSnapshot().recordings.get("first")).toEqual({
+      ownerKey: "first",
+      phase: "recording",
+      error: null,
+      errorCode: null,
+      errorAction: null,
+      startedAt: expect.any(Number),
+      label,
+      waiting: false,
+    });
+    await session.stop("first");
+    expect(commit).toHaveBeenCalledOnce();
+    expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+    await session.retry("first");
+    expect(prepare).toHaveBeenCalledOnce();
+
+    await session.start(
+      createVoiceInputTarget("first", () => "first", commit, { start: 5, end: 5 }),
+    );
+    session.dispose();
+    expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+  });
+
+  it("refuses a late commit once no draft holds the recording", async () => {
+    const { session } = createSession();
+    const commit = vi.fn();
+    await session.start(
+      createVoiceInputTarget("first", () => "first", commit, { start: 5, end: 5 }),
+    );
+    await session.stop("first");
+    commit.mockClear();
+    // The session's own readDraft refuses first, so the contract is checked where the controller calls it.
+    const late = session.controller["dependencies"].commitDraft("late", { start: 0, end: 0 });
+    expect(late).toBe(false);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it("holds the screen awake and meters only while recording", async () => {
     vi.useFakeTimers();
     try {
@@ -353,7 +416,7 @@ describe("global voice input", () => {
       await session.start(
         createVoiceInputTarget("first", () => "first", vi.fn(), { start: 5, end: 5 }),
       );
-      expect(session.getSnapshot().state.phase).toBe("recording");
+      expect(session.controller.currentState.phase).toBe("recording");
       expect(keepAwake).toHaveBeenCalledTimes(1);
       // Silence on a silent history publishes nothing.
       expect(publishAudioLevels).not.toHaveBeenCalled();

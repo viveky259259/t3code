@@ -21,6 +21,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { cn } from "../../lib/cn";
 import { CompactVoiceWaveform, DictationElapsedTime } from "./ComposerDictationControl";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
+import { useVoiceRecordingOwner, useVoiceState } from "./useVoiceState";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
 const PILL_HEIGHT = 36;
@@ -36,20 +37,21 @@ const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 
 export function GlobalVoiceInputControl(props: { readonly children: ReactNode }) {
   const voice = useGlobalVoiceInput();
+  const ownerKey = useVoiceRecordingOwner();
+  const { state } = useVoiceState(ownerKey);
   const [expanded, setExpanded] = useState(false);
   const resolveMessage = useMessages();
   const presentation = resolveVoiceComposerPresentation(
-    voice.state,
+    state,
     voice.elapsedSeconds,
     resolveMessage,
   );
   const visible =
-    presentation.statusLabel !== null &&
-    !(voice.ownerKey && voice.focusedOwners.has(voice.ownerKey));
+    ownerKey !== null && presentation.statusLabel !== null && !voice.focusedOwners.has(ownerKey);
   // A pill that reappears starts collapsed.
   if (!visible && expanded) setExpanded(false);
   const pill = visible ? (
-    <EdgeDictationPill expanded={expanded} onExpandedChange={setExpanded} />
+    <EdgeDictationPill ownerKey={ownerKey} expanded={expanded} onExpandedChange={setExpanded} />
   ) : null;
   return (
     <>
@@ -68,10 +70,14 @@ export function GlobalVoiceInputControl(props: { readonly children: ReactNode })
 }
 
 function EdgeDictationPill(props: {
+  readonly ownerKey: string;
   readonly expanded: boolean;
   readonly onExpandedChange: (expanded: boolean) => void;
 }) {
   const voice = useGlobalVoiceInput();
+  const { ownerKey } = props;
+  const recording = useVoiceState(ownerKey);
+  const { session } = voice;
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { fabSize } = useAndroidControlSizing();
@@ -97,14 +103,14 @@ function EdgeDictationPill(props: {
   const gt = useGT();
   const resolveMessage = useMessages();
   const presentation = resolveVoiceComposerPresentation(
-    voice.state,
+    recording.state,
     voice.elapsedSeconds,
     resolveMessage,
   );
-  const phase = voice.state.phase;
+  const phase = recording.phase;
   const isError = phase === "error";
-  const openSettings = isError && voice.state.errorAction === "settings";
-  const label = voice.label ?? gt("Draft", { $context: "noun, the draft being dictated into" });
+  const openSettings = isError && recording.errorAction === "settings";
+  const label = recording.label ?? gt("Draft", { $context: "noun, the draft being dictated into" });
 
   return (
     <View pointerEvents="box-none" className="absolute inset-0">
@@ -166,7 +172,7 @@ function EdgeDictationPill(props: {
               }
               accessibilityRole="button"
               className="size-[30px] items-center justify-center active:opacity-70"
-              onPress={voice.cancel}
+              onPress={() => session.cancel(ownerKey)}
             >
               <SymbolView
                 name="xmark"
@@ -203,7 +209,7 @@ function EdgeDictationPill(props: {
                   accessibilityLabel={gt("Finish dictation")}
                   accessibilityRole="button"
                   className="size-[30px] items-center justify-center active:opacity-70"
-                  onPress={voice.stop}
+                  onPress={() => void session.stop(ownerKey)}
                 >
                   <View className="size-[24px] items-center justify-center rounded-full bg-primary">
                     <SymbolView
@@ -226,10 +232,10 @@ function EdgeDictationPill(props: {
                   className="size-[30px] items-center justify-center active:opacity-70"
                   onPress={() => {
                     if (!openSettings) {
-                      void voice.session.retry();
+                      void session.retry(ownerKey);
                       return;
                     }
-                    voice.cancel();
+                    session.cancel(ownerKey);
                     void Linking.openSettings();
                   }}
                 >

@@ -1,14 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   resetVoiceInputGlobalsForTests,
   resolveTranscriptCommit,
   VoiceInputController,
+  VOICE_AUDIO_RELEASE_LIMIT_MS,
   VOICE_RECORDING_LIMIT_SECONDS,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceRecorder,
 } from "./controller.ts";
+import { MICROPHONE_TAKEOVER_LIMIT_MS, microphone } from "./microphone.ts";
 import {
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
@@ -395,6 +397,10 @@ describe("resolveTranscriptCommit", () => {
 
 describe("VoiceInputController", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it("checks support and permission before recording", async () => {
     const unsupported = createHarness({ getTranscriber: () => null });
@@ -682,13 +688,18 @@ describe("VoiceInputController", () => {
     const next = createHarness();
     const nextStart = next.controller.start();
     expect(next.recorder.record).not.toHaveBeenCalled();
+    // A waiting start already counts as holding: its microphone is not free yet.
+    let nextReleased = false;
+    void next.controller.released().then(() => (nextReleased = true));
 
     transcript.resolve("discard this");
     await released.promise;
     await nextStart;
     expect(harness.commits).toEqual([]);
     expect(next.controller.currentState.phase).toBe("recording");
+    expect(nextReleased).toBe(false);
     await next.controller.interruptRecording();
+    await next.controller.released();
   });
 
   it("stops recording after a live inference failure and preserves the draft for retry", async () => {
@@ -787,6 +798,91 @@ describe("VoiceInputController", () => {
     expect(first.commits).toEqual([]);
     expect(next.controller.currentState.phase).toBe("recording");
     expect(next.recorder.record).toHaveBeenCalledOnce();
+    await next.controller.interruptRecording();
+  });
+
+  it("frees the microphone once it closes, so another draft records while one cleans up", async () => {
+    const cleanup = deferred<string>();
+    const cleanupEntered = deferred<void>();
+    const first = createHarness({
+      postProcess: () => {
+        cleanupEntered.resolve();
+        return cleanup.promise;
+      },
+    });
+    await first.controller.start();
+    const finishing = first.controller.stop();
+    await cleanupEntered.promise;
+
+    const next = createHarness({}, draft({ ownerKey: "environment:other-thread" }));
+    await next.controller.start();
+    expect(next.controller.currentState.phase).toBe("recording");
+    expect(microphone.getSnapshot().holder?.owner).toBe("environment:other-thread");
+    await first.controller.released();
+
+    cleanup.resolve("cleaned text");
+    await finishing;
+    expect(first.commits[0]?.text).toBe("hello cleaned text");
+    expect(next.controller.currentState.phase).toBe("recording");
+    await next.controller.interruptRecording();
+  });
+
+  it("stops waiting for an abandoned recording that never releases the microphone", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = createHarness({ releaseRecording: () => new Promise<void>(() => {}) });
+    await first.controller.start();
+    first.controller.cancel();
+
+    const next = createHarness();
+    void next.controller.start();
+    await vi.advanceTimersByTimeAsync(MICROPHONE_TAKEOVER_LIMIT_MS - 1);
+    expect(next.controller.currentState.phase).toBe("preparing");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(next.controller.currentState.phase).toBe("recording");
+    await next.controller.interruptRecording();
+  });
+
+  it("finishes and frees the microphone when the native audio release never settles", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness({ releaseRecording: () => new Promise<void>(() => {}) });
+    await harness.controller.start();
+    let finished = false;
+    void harness.controller.stop().then(() => (finished = true));
+    let released = false;
+    void harness.controller.released().then(() => (released = true));
+
+    await vi.advanceTimersByTimeAsync(VOICE_AUDIO_RELEASE_LIMIT_MS);
+    expect(harness.commits).toHaveLength(1);
+    expect(finished).toBe(false);
+    await vi.advanceTimersByTimeAsync(VOICE_AUDIO_RELEASE_LIMIT_MS);
+    expect(finished).toBe(true);
+    expect(released).toBe(true);
+    expect(microphone.getSnapshot().holder).toBeNull();
+  });
+
+  it("gives up on a transcription that never settles so later starts are not blocked", async () => {
+    vi.useFakeTimers();
+    const stuck = createHarness({
+      transcriptionLimitMs: 60_000,
+      getTranscriber: () => ({
+        prepare: async () => preparedTranscription(() => new Promise<string>(() => {})),
+      }),
+    });
+    await stuck.controller.start();
+    void stuck.controller.stop();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(stuck.controller.currentState.phase).toBe("transcribing");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stuck.controller.currentState).toMatchObject({
+      phase: "error",
+      errorCode: "transcription-timed-out",
+      errorAction: "retry",
+    });
+
+    const next = createHarness({}, draft({ ownerKey: "environment:other-thread" }));
+    await next.controller.start();
+    expect(next.controller.currentState.phase).toBe("recording");
     await next.controller.interruptRecording();
   });
 

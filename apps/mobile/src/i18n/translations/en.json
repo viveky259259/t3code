@@ -843,6 +843,7 @@
   "fac0a7eeb4021001": "Running {hook}...",
   "8822e2c36699fc5d": "Microphone access is required for voice input. Allow access in your browser or system settings and try again.",
   "124a9122bc3ecf5c": "Voice transcription is still finishing. Try again shortly.",
+  "9f8f1c0613d1cf0e": "Voice transcription took too long and was stopped. Try again.",
   "a4727d05b33fe336": "Voice transcription is not available for this language.",
   "aefccd4dd22d4121": "Could not prepare voice transcription.",
   "fb39a2c4eeb703ca": "Could not transcribe this recording.",

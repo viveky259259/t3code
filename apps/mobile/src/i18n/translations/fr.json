@@ -843,6 +843,7 @@
   "fac0a7eeb4021001": "Exécution de {hook}...",
   "8822e2c36699fc5d": "L’accès au micro est nécessaire pour la saisie vocale. Autorisez-le dans les paramètres de votre navigateur ou de votre système, puis réessayez.",
   "124a9122bc3ecf5c": "La transcription vocale n’est pas encore terminée. Réessayez dans un instant.",
+  "9f8f1c0613d1cf0e": "La transcription vocale a pris trop de temps et a été arrêtée. Réessayez.",
   "a4727d05b33fe336": "La transcription vocale n’est pas disponible pour cette langue.",
   "aefccd4dd22d4121": "Impossible de préparer la transcription vocale.",
   "fb39a2c4eeb703ca": "Impossible de transcrire cet enregistrement.",

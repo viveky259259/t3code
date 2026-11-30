@@ -1,6 +1,10 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
-import { MICROPHONE_PERMISSION_ERROR } from "@t3tools/client-runtime/voice-input";
+import {
+  MICROPHONE_PERMISSION_ERROR,
+  microphone,
+  type MicrophoneLease,
+} from "@t3tools/client-runtime/voice-input";
 import { MicIcon, PauseIcon, PlayIcon, RotateCcwIcon, SquareIcon, XIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
@@ -19,6 +23,7 @@ const formatTime = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 type Capture = {
+  lease?: MicrophoneLease;
   stream?: MediaStream;
   recorder?: MediaRecorder;
   context?: AudioContext;
@@ -63,6 +68,7 @@ export function MicrophoneTest({
     if (current.recorder && current.recorder.state !== "inactive") current.recorder.stop();
     current.stream?.getTracks().forEach((track) => track.stop());
     void current.context?.close().catch(() => undefined);
+    current.lease?.release();
   });
   const discard = () => {
     if (recordingUrl.current) URL.revokeObjectURL(recordingUrl.current);
@@ -98,6 +104,25 @@ export function MicrophoneTest({
       return;
     }
     const current: Capture = {};
+    const lease = microphone.acquire({
+      owner: "settings:microphone-test",
+      purpose: "mic-test",
+      // Voice input taking the microphone over ends the test like Stop does.
+      stop: () => {
+        if (capture.current !== current) return;
+        if (current.recorder && current.recorder.state !== "inactive") current.recorder.stop();
+        else {
+          releaseCapture();
+          setPhase("idle");
+        }
+      },
+    });
+    if ("busy" in lease) {
+      setError(gt("Voice input is using the microphone. Finish it, then test again."));
+      setPhase("idle");
+      return;
+    }
+    current.lease = lease;
     capture.current = current;
     try {
       const stream = await requestMicrophone(microphoneId);

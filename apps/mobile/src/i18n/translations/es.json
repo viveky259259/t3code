@@ -843,6 +843,7 @@
   "fac0a7eeb4021001": "Ejecutando {hook}...",
   "8822e2c36699fc5d": "La entrada de voz necesita acceso al micrófono. Permite el acceso en los ajustes del navegador o del sistema y vuelve a intentarlo.",
   "124a9122bc3ecf5c": "La transcripción de voz aún está terminando. Vuelve a intentarlo en breve.",
+  "9f8f1c0613d1cf0e": "La transcripción de voz tardó demasiado y se detuvo. Inténtalo de nuevo.",
   "a4727d05b33fe336": "La transcripción de voz no está disponible para este idioma.",
   "aefccd4dd22d4121": "No se pudo preparar la transcripción de voz.",
   "fb39a2c4eeb703ca": "No se pudo transcribir esta grabación.",

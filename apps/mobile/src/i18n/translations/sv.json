@@ -843,6 +843,7 @@
   "fac0a7eeb4021001": "Kör {hook}...",
   "8822e2c36699fc5d": "Mikrofonåtkomst krävs för röstinmatning. Tillåt åtkomst i webbläsarens eller systemets inställningar och försök igen.",
   "124a9122bc3ecf5c": "Rösttranskriberingen håller fortfarande på att slutföras. Försök igen snart.",
+  "9f8f1c0613d1cf0e": "Rösttranskriberingen tog för lång tid och stoppades. Försök igen.",
   "a4727d05b33fe336": "Rösttranskribering är inte tillgänglig för det här språket.",
   "aefccd4dd22d4121": "Kunde inte förbereda rösttranskribering.",
   "fb39a2c4eeb703ca": "Kunde inte transkribera den här inspelningen.",

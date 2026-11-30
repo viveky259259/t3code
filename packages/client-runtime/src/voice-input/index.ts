@@ -32,6 +32,15 @@ export {
   updateEnvironmentSpeechAcceleration,
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "./environment.ts";
+export {
+  microphone,
+  type Microphone,
+  type MicrophoneHolder,
+  type MicrophoneLease,
+  type MicrophonePurpose,
+  type MicrophoneRequest,
+  type MicrophoneSnapshot,
+} from "./microphone.ts";
 export { openSpeechStream } from "./stream.ts";
 export {
   VoiceTranscriptionError,

@@ -224,6 +224,7 @@ export class VoiceInputSession {
       configureRecording: async () => undefined,
       releaseRecording: async () => platform.cancelRecording(),
       deleteRecording: platform.deleteRecording,
+      microphonePurpose: () => (this.target?.handsFree ? "hands-free" : "dictation"),
       postProcess,
       onPostProcessingError: () =>
         toastManager.add({

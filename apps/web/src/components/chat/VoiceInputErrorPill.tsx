@@ -18,6 +18,7 @@ const VOICE_ERROR_LABELS: Readonly<Record<VoiceInputErrorCode, string>> = {
   interrupted: msg("Recording interrupted"),
   "finish-failed": msg("Couldn’t finish"),
   "transcription-failed": msg("Transcription failed"),
+  "transcription-timed-out": msg("Transcription took too long"),
   "draft-changed": msg("Draft changed"),
   "no-speech": msg("No speech heard"),
   "microphone-failed": msg("Mic failed"),

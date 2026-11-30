@@ -843,6 +843,7 @@
   "fac0a7eeb4021001": "{hook} wird ausgeführt...",
   "8822e2c36699fc5d": "Für die Spracheingabe ist Mikrofonzugriff erforderlich. Erlaube den Zugriff in den Browser- oder Systemeinstellungen und versuche es erneut.",
   "124a9122bc3ecf5c": "Die Sprachtranskription wird noch abgeschlossen. Versuche es gleich noch einmal.",
+  "9f8f1c0613d1cf0e": "Die Sprachtranskription hat zu lange gedauert und wurde abgebrochen. Versuche es erneut.",
   "a4727d05b33fe336": "Die Sprachtranskription ist für diese Sprache nicht verfügbar.",
   "aefccd4dd22d4121": "Die Sprachtranskription konnte nicht vorbereitet werden.",
   "fb39a2c4eeb703ca": "Diese Aufnahme konnte nicht transkribiert werden.",

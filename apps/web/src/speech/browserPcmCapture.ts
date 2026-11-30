@@ -51,6 +51,13 @@ export function createBrowserPcmCapture(
     feed = undefined;
     input.onLevel(0);
   };
+  // The worklet counts samples and the timer counts time; record() arms one report for both.
+  const reachLimit = () => {
+    if (durationTimer === undefined) return;
+    clearTimeout(durationTimer);
+    durationTimer = undefined;
+    input.onDurationLimit();
+  };
 
   const recorder: VoiceRecorder = {
     get uri() {
@@ -102,7 +109,7 @@ export function createBrowserPcmCapture(
             return;
           }
           if (data === "limit") {
-            input.onDurationLimit();
+            reachLimit();
             return;
           }
           if (typeof data === "number") {
@@ -137,7 +144,7 @@ export function createBrowserPcmCapture(
     record: ({ forDuration }) => {
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       worklet?.port.postMessage("start");
-      durationTimer = setTimeout(input.onDurationLimit, forDuration * 1_000);
+      durationTimer = setTimeout(reachLimit, forDuration * 1_000);
     },
     stop: async () => {
       if (!worklet) return;

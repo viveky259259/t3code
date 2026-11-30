@@ -330,6 +330,7 @@ it("tests the selected model after download and preserves its transcript across 
           level: 0,
           recordingStartedAt: null,
           preparing: false,
+          ownerKey: input.ownerKey,
           blocksSubmission: false,
           freezesEditor: false,
           start: async () => {

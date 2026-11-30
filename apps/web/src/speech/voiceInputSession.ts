@@ -2,6 +2,7 @@ import {
   postProcessEnvironmentTranscript,
   VoiceInputController,
   voiceInputBlocksSubmission,
+  voiceStore,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputState,
@@ -250,6 +251,12 @@ export class VoiceInputSession {
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({ ...this.snapshot, state, recordingStartedAt });
+        // Observers see the idle state with its owner first; then no editor closure outlives it.
+        if (state.phase === "idle" && this.target) {
+          this.target = null;
+          this.publish({ ...this.snapshot, target: null });
+        }
+        this.report();
         if (state.phase !== "recording" && state.phase !== "transcribing")
           this.publishActivity(SILENT_ACTIVITY);
       },
@@ -303,6 +310,7 @@ export class VoiceInputSession {
     const handsFree = target.handsFree ?? this.target.handsFree;
     this.target = handsFree ? { ...target, handsFree } : target;
     this.publish({ ...this.snapshot, target: this.target });
+    this.report();
   }
 
   stop(): Promise<void> {
@@ -326,8 +334,26 @@ export class VoiceInputSession {
   dispose(): void {
     this.disposed = true;
     this.controller.dispose();
+    this.target = null;
+    voiceStore.report(this, null);
     this.listeners.clear();
     this.activityListeners.clear();
+  }
+
+  private report(): void {
+    const { state, target, recordingStartedAt } = this.snapshot;
+    voiceStore.report(
+      this,
+      target && {
+        ownerKey: target.ownerKey,
+        phase: state.phase,
+        error: state.error,
+        errorCode: state.errorCode ?? null,
+        errorAction: state.errorAction,
+        startedAt: recordingStartedAt,
+        label: target.label,
+      },
+    );
   }
 
   private publish(snapshot: VoiceInputSessionSnapshot): void {
@@ -419,17 +445,12 @@ export function useVoiceInputSessionSnapshot(
   );
 }
 
+/** Activity changes many times a second, so pass the session only while showing its recording. */
 export function useVoiceInputSessionActivity(
   session: VoiceInputSession | null,
-  ownerKey: string | null,
 ): VoiceInputSessionActivity {
-  // Activity changes many times a second, so only the owning editor reads it.
-  const owns = useSyncExternalStore(
-    session?.subscribe ?? noSubscription,
-    () => session !== null && ownerKey !== null && session.ownerKey === ownerKey,
-  );
-  return useSyncExternalStore(owns && session ? session.subscribeActivity : noSubscription, () =>
-    owns && session ? session.getActivity() : SILENT_ACTIVITY,
+  return useSyncExternalStore(session?.subscribeActivity ?? noSubscription, () =>
+    session ? session.getActivity() : SILENT_ACTIVITY,
   );
 }
 

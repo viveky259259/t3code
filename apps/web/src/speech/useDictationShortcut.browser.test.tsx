@@ -1,3 +1,4 @@
+import { voiceStore } from "@t3tools/client-runtime/voice-input";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createRef, type RefObject } from "react";
 import { expect, it, vi } from "vite-plus/test";
@@ -43,9 +44,10 @@ const press = (repeat = false) =>
     }),
   );
 
-function actions(available: boolean, mode: typeof settings.mode = "hold") {
+function actions(available: boolean, mode: typeof settings.mode = "hold", ownerKey = "idle") {
   settings.mode = mode;
   return {
+    ownerKey,
     available,
     state: { phase: "idle" as const, error: null, errorAction: null },
     start: vi.fn(async () => {}),
@@ -121,13 +123,29 @@ it.each([
 const escape = () =>
   new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
 
-const recording = () => ({
-  ...actions(true),
+const recording = (ownerKey: string) => ({
+  ...actions(true, "hold", ownerKey),
   state: { phase: "recording" as const, error: null, errorAction: null },
 });
 
+// The shortcut finds the busy editor through the voice store, as the session reports it there.
+function holdMicrophone(ownerKey: string): Disposable {
+  const source = {};
+  voiceStore.report(source, {
+    ownerKey,
+    phase: "recording",
+    error: null,
+    errorCode: null,
+    errorAction: null,
+    startedAt: 0,
+    label: null,
+  });
+  return { [Symbol.dispose]: () => voiceStore.report(source, null) };
+}
+
 it("lets Escape in another dictation editor reach that editor instead of canceling the recording", async () => {
-  const speech = recording();
+  using _microphone = holdMicrophone("composer");
+  const speech = recording("composer");
   const commentRef = createRef<HTMLTextAreaElement>();
   const editorEscape = vi.fn();
   await using screen = await render(
@@ -159,7 +177,8 @@ it("lets Escape in another dictation editor reach that editor instead of canceli
 });
 
 it("lets Escape in another editor of the recording editor's dialog reach that editor", async () => {
-  const speech = recording();
+  using _microphone = holdMicrophone("reply-a");
+  const speech = recording("reply-a");
   const replyRef = createRef<HTMLTextAreaElement>();
   const otherReplyRef = createRef<HTMLTextAreaElement>();
   await using screen = await render(
@@ -180,7 +199,8 @@ it("lets Escape in another editor of the recording editor's dialog reach that ed
 });
 
 it("cancels the recording on Escape outside other shown dictation editors", async () => {
-  const speech = recording();
+  using _microphone = holdMicrophone("review");
+  const speech = recording("review");
   const reviewRef = createRef<HTMLTextAreaElement>();
   const commentRef = createRef<HTMLTextAreaElement>();
   await using screen = await render(
@@ -214,8 +234,9 @@ it.each([
 ])(
   "routes Escape relayed from the preview guest to the preview when %s",
   async (_name, previewRecords) => {
-    const composer = previewRecords ? actions(true) : recording();
-    const preview = previewRecords ? recording() : actions(true);
+    using _microphone = holdMicrophone(previewRecords ? "preview" : "composer");
+    const composer = previewRecords ? actions(true) : recording("composer");
+    const preview = previewRecords ? recording("preview") : actions(true);
     let relayed: DictationKeyHandlers | undefined;
     await using _screen = await render(
       <>

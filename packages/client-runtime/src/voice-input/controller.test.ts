@@ -773,14 +773,21 @@ describe("VoiceInputController", () => {
     await next.controller.interruptRecording();
   });
 
-  it("still rejects a second start while the first recording is active", async () => {
+  it("rejects a second start while the first records, and a retry takes the microphone over", async () => {
     const first = createHarness();
     await first.controller.start();
     const next = createHarness();
     await next.controller.start();
     expect(next.controller.currentState.error).toContain("already active");
     expect(next.recorder.record).not.toHaveBeenCalled();
-    await first.controller.interruptRecording();
+
+    // Retrying is the user choosing this draft: the other recording is discarded, not kept.
+    await next.controller.start();
+    expect(first.controller.currentState.phase).toBe("idle");
+    expect(first.commits).toEqual([]);
+    expect(next.controller.currentState.phase).toBe("recording");
+    expect(next.recorder.record).toHaveBeenCalledOnce();
+    await next.controller.interruptRecording();
   });
 
   it("does not start a canceled waiter or let it release another recording", async () => {

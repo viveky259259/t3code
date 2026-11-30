@@ -226,18 +226,20 @@ type VoiceInputSession = {
   abandoned: boolean;
   readonly released: Promise<void>;
   readonly release: () => void;
+  /** Stops the recording that holds the microphone, so another one can take it over. */
+  readonly stop: () => void;
 };
 
 let activeSession: VoiceInputSession | null = null;
 let activeTranscriptionOperation: Promise<unknown> | null = null;
 
-function acquireSession(): VoiceInputSession | null {
+function acquireSession(stop: () => void): VoiceInputSession | null {
   if (activeSession) return null;
   let release!: () => void;
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const token = { abandoned: false, released, release };
+  const token = { abandoned: false, released, release, stop };
   activeSession = token;
   return token;
 }
@@ -358,6 +360,8 @@ export class VoiceInputController {
     }
     let sessionToken: VoiceInputSession | null = null;
     const operationToken = ++this.operationToken;
+    // Retrying after "already active" is the user choosing this draft over the other recording.
+    const takeOver = this.state.errorCode === "already-recording";
     this.setState({ phase: "preparing", error: null, errorAction: null });
 
     try {
@@ -369,7 +373,14 @@ export class VoiceInputController {
         await previousSession.released;
         if (!this.isCurrent(operationToken)) return;
       }
-      sessionToken = acquireSession();
+      const holder = activeSession;
+      if (takeOver && holder && holder !== this.sessionToken) {
+        holder.abandoned = true;
+        holder.stop();
+        await holder.released;
+        if (!this.isCurrent(operationToken)) return;
+      }
+      sessionToken = acquireSession(() => this.cancel());
       if (!sessionToken) {
         this.setError(
           this.text(msg("Another voice recording is already active.")),

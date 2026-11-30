@@ -3,7 +3,7 @@ import { msg, useGT, useMessages } from "gt-react";
 import { CheckIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type PointerEvent, type ReactElement } from "react";
 
-import { HandsFreeVoiceIcon } from "../Icons";
+import { OceanIcon } from "../Icons";
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceInputPill, VoiceWaveform } from "./VoiceInputPill";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -178,7 +178,7 @@ export function ComposerHandsFreeButton(props: {
         }}
         className="shrink-0"
       >
-        <HandsFreeVoiceIcon />
+        <OceanIcon />
         {status}
       </Button>
     </ShortcutTooltip>

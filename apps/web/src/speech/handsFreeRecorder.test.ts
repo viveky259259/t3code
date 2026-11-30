@@ -121,6 +121,77 @@ describe("createHandsFreeRecorder", () => {
     await recorder.start({ owner: "thread-1", profile: PROFILE, newSession: false }, events);
     expect(events.phases).toEqual([["error", "already-recording"]]);
     expect(fake.session.start).not.toHaveBeenCalled();
+    // The loop then cancels its own failed start; the other draft keeps recording.
+    recorder.stop();
+    recorder.cancel();
+    expect(fake.session.stop).not.toHaveBeenCalled();
+    expect(fake.session.cancel).not.toHaveBeenCalled();
+  });
+
+  it("stops and cancels only its own recording, even after its editor remounts", async () => {
+    const fake = fakeSession();
+    const recorder = createHandsFreeRecorder({
+      getSession: () => fake.session,
+      createTarget: () => target("thread-1"),
+    });
+    await recorder.start({ owner: "thread-1", profile: PROFILE, newSession: false }, sink());
+    // adopt(): a remounted editor's target keeps the recording's hands-free hooks.
+    const handsFree = fake.started()!.handsFree!;
+    fake.publish(fake.session.state, { ...target("thread-1"), handsFree });
+    recorder.stop();
+    expect(fake.session.stop).toHaveBeenCalledOnce();
+    // Esc ends it; then another draft dictates on the same session.
+    fake.publish(IDLE);
+    fake.publish({ phase: "recording", error: null, errorAction: null }, target("thread-2"));
+    recorder.stop();
+    recorder.cancel();
+    expect(fake.session.stop).toHaveBeenCalledOnce();
+    expect(fake.session.cancel).not.toHaveBeenCalled();
+  });
+
+  it("a cancelled start that returns late can't detach the next recording", async () => {
+    const fake = fakeSession();
+    let finishFirst!: () => void;
+    fake.session.start.mockImplementationOnce(
+      (next: VoiceInputTarget) =>
+        new Promise<void>((resolve) => {
+          fake.publish(fake.session.state, next);
+          finishFirst = resolve;
+        }),
+    );
+    const recorder = createHandsFreeRecorder({
+      getSession: () => fake.session,
+      createTarget: () => target("thread-1"),
+    });
+    const first = recorder.start(
+      { owner: "thread-1", profile: PROFILE, newSession: false },
+      sink(),
+    );
+    recorder.cancel();
+    const events = sink();
+    await recorder.start({ owner: "thread-1", profile: PROFILE, newSession: false }, events);
+    finishFirst();
+    await first;
+    fake.publish(IDLE);
+    expect(events.phases.at(-1)).toEqual(["idle", undefined]);
+  });
+
+  it("a replaced session ends its recording for the loop", async () => {
+    const old = fakeSession();
+    const next = fakeSession();
+    let current = old;
+    const recorder = createHandsFreeRecorder({
+      getSession: () => current.session,
+      createTarget: () => target("thread-1"),
+    });
+    const events = sink();
+    await recorder.start({ owner: "thread-1", profile: PROFILE, newSession: false }, events);
+    current = next;
+    recorder.sessionChanged(next.session);
+    expect(old.session.cancel).toHaveBeenCalledOnce();
+    expect(events.phases.at(-1)).toEqual(["idle", undefined]);
+    recorder.cancel();
+    expect(next.session.cancel).not.toHaveBeenCalled();
   });
 
   it("clears a stored failed recording before starting so it isn't replayed", async () => {

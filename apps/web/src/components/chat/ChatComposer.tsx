@@ -1940,6 +1940,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handsFree = useHandsFreeLoop(handsFreeLoop, {
     session: speechInput.session,
     createTarget: speechInput.createTarget,
+    // Not the speech owner: an open question must not clear the held message. The recorder
+    // follows the target it started, so a question closing only restarts the recording.
     ownerKey: composerDraftTargetKey,
     available: handsFreeAvailable,
     requests: handsFreeRequests({

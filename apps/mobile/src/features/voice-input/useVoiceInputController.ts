@@ -10,6 +10,8 @@ import { useVoiceState } from "./useVoiceState";
 export function useVoiceInputController(input: {
   readonly ownerKey: string | null;
   readonly label: string;
+  /** The draft lives outside this component, so a recording may finish into it after unmount. */
+  readonly persistent?: boolean;
   readonly readDraftMessage: () => string | null;
   readonly selection: ComposerEditorSelection;
   readonly disabled?: boolean;
@@ -30,7 +32,12 @@ export function useVoiceInputController(input: {
       mounted.current = false;
     };
   }, []);
-  const { ownerKey } = input;
+  const { ownerKey, persistent = false } = input;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a draft held only by this component can't take a transcript once it unmounts or shows another draft
+  useEffect(() => {
+    if (!ownerKey || persistent) return;
+    return () => session.cancel(ownerKey);
+  }, [ownerKey, persistent, session]);
 
   useFocusEffect(
     useCallback(() => {

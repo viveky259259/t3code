@@ -436,6 +436,11 @@ export function step(
         s.mode = "listening"; // T2
         break;
       }
+      // Ended with nothing routed or committed (empty, or the draft refused it): listen again.
+      if (s.mode === "finishing" && event.phase === "idle") {
+        t.settle("listen");
+        break;
+      }
       if (event.phase !== "error") break;
       const code = event.errorCode ?? "unknown";
       if (s.mode === "arming") {

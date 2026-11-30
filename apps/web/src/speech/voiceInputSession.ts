@@ -241,7 +241,9 @@ export class VoiceInputSession {
         if (target?.ownerKey !== draft.ownerKey || !target.handsFree) return "message";
         return target.handsFree.routeTranscript(transcript);
       },
-      commitDraft: (text, selection) => this.target?.commitDraft(text, selection) ?? false,
+      // Only an explicit false means the editor refused the text; void is a normal commit.
+      commitDraft: (text, selection) =>
+        this.target ? this.target.commitDraft(text, selection) : false,
       onCommitted: (inserted) => this.target?.handsFree?.onCommitted(inserted),
       onStateChange: (state) => {
         if (this.disposed) return;

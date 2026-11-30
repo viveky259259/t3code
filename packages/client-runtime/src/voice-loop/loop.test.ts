@@ -768,6 +768,18 @@ describe("other rows", () => {
     NodeAssert.equal(sim.state.mode, "paused");
   });
 
+  it("a recording that ends with nothing committed doesn't leave the loop finishing", () => {
+    const sim = new Sim();
+    sim.enable();
+    sim.utter("held message");
+    sim.speakAndStop();
+    sim.send({ type: "recorderPhase", phase: "idle", ...sim.tag() });
+    NodeAssert.equal(sim.state.mode, "settling");
+    sim.release();
+    NodeAssert.equal(sim.state.mode, "listening");
+    NodeAssert.equal(sim.state.held?.text, "held message");
+  });
+
   it("T9: no speech re-listens silently", () => {
     const sim = new Sim();
     sim.enable();

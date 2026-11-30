@@ -400,6 +400,30 @@ it("retries a failed transcription on the same chosen environment", async () => 
   expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("second try", expect.anything());
 });
 
+it("reports a hands-free transcript the editor accepted", async () => {
+  setup({ destination: "env-a" });
+  await using _screen = await render(<Probe />);
+  const onCommitted = vi.fn();
+  const session = mocks.voice.session!;
+  await act(() =>
+    session.start({
+      ...mocks.voice.createTarget(),
+      handsFree: {
+        routeTranscript: () => "message",
+        onCommitted,
+        onLevel: () => {},
+        onText: () => {},
+        onDurationLimit: () => {},
+      },
+    }),
+  );
+  await act(() => session.stop());
+  expect(mocks.committed).toHaveBeenCalledOnce();
+  expect(onCommitted).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: expect.stringContaining("dictated") }),
+  );
+});
+
 it.each([
   ["a stored thread draft keeps recording into it", true],
   ["an editor-only draft is abandoned", false],

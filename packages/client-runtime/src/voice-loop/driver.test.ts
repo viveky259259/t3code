@@ -7,7 +7,7 @@ import { createDriver } from "./driver.ts";
 import type { VoiceProfile } from "./types.ts";
 import { LOCAL_PROFILE } from "./types.ts";
 import { FakeWorld, flush } from "./testing/fakeT3.ts";
-import { approval, ELEVEN, OPENAI, OTHER, OWNER } from "./testing/sim.ts";
+import { approval, ELEVEN, OPENAI, OTHER, OWNER, question } from "./testing/sim.ts";
 
 async function start(
   world: FakeWorld,
@@ -126,6 +126,29 @@ describe("driver", () => {
     NodeAssert.equal(world.sent.length, 0);
     NodeAssert.equal(world.recorder.starts.at(-1)?.owner, OTHER);
     NodeAssert.equal(world.recorder.mic, "recording", "the new thread is listening");
+    clean(world);
+  });
+
+  it("a question opening and closing keeps the held message and listening goes on", async () => {
+    const world = new FakeWorld();
+    // The web loop has no text-to-speech yet: prompts are toasts and the mic stays on.
+    const driver = await start(world, { initialProfile: { ...LOCAL_PROFILE, tts: null } });
+    await world.say("fix the failing test");
+    driver.dispatch({ type: "requestsChanged", list: [question("q")] });
+    await world.quiet(300);
+    NodeAssert.equal(world.recorder.mic, "recording");
+    const starts = world.recorder.starts.length;
+    // Closing the question cancels the recording it started, outside the loop.
+    world.recorder.endFromOutside();
+    driver.dispatch({ type: "requestsChanged", list: [] });
+    await world.quiet(300);
+    NodeAssert.equal(driver.getState().mode, "listening");
+    NodeAssert.equal(world.recorder.mic, "recording", "a new recording, not a silent pill");
+    NodeAssert.equal(world.recorder.starts.length, starts + 1);
+    NodeAssert.equal(driver.getState().held?.text, "fix the failing test");
+    NodeAssert.equal(world.sent.length, 0);
+    await world.quiet(5500);
+    NodeAssert.deepEqual(world.sentTexts(), ["fix the failing test"]);
     clean(world);
   });
 

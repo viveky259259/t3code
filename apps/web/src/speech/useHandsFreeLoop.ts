@@ -10,7 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 
 import { toastManager } from "../components/ui/toast";
 import { m } from "../i18n/messages";
-import { createHandsFreeRecorder } from "./handsFreeRecorder";
+import { createHandsFreeRecorder, type HandsFreeRecorder } from "./handsFreeRecorder";
 import type { VoiceInputSession, VoiceInputTarget } from "./voiceInputSession";
 
 type HandsFreeInput = {
@@ -43,13 +43,13 @@ function inputBox() {
   };
 }
 
-function createHandsFreeDriver(read: () => HandsFreeInput | null): Driver {
+function createHandsFreeDriver(
+  read: () => HandsFreeInput | null,
+  recorder: HandsFreeRecorder,
+): Driver {
   return createDriver(
     {
-      recorder: createHandsFreeRecorder({
-        getSession: () => read()?.session ?? null,
-        createTarget: () => read()?.createTarget() ?? null,
-      }),
+      recorder,
       composer: {
         submit: async () => read()?.submitRef.current(),
         removeSpan: (start, text) => read()?.removeSpan(start, text),
@@ -83,7 +83,11 @@ function createHandsFreeDriver(read: () => HandsFreeInput | null): Driver {
 export function useHandsFreeDriver() {
   const [bundle] = useState(() => {
     const box = inputBox();
-    return { box, driver: createHandsFreeDriver(box.get) };
+    const recorder = createHandsFreeRecorder({
+      getSession: () => box.get()?.session ?? null,
+      createTarget: () => box.get()?.createTarget() ?? null,
+    });
+    return { box, recorder, driver: createHandsFreeDriver(box.get, recorder) };
   });
   const snapshot = useSyncExternalStore(bundle.driver.subscribe, bundle.driver.getSnapshot);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- turns the microphone off on unmount; a remount (StrictMode) can enable it again
@@ -94,11 +98,16 @@ export function useHandsFreeDriver() {
 type HandsFreeDriver = ReturnType<typeof useHandsFreeDriver>;
 
 export function useHandsFreeLoop(loop: HandsFreeDriver, input: HandsFreeInput) {
-  const { box, driver, snapshot } = loop;
+  const { box, recorder, driver, snapshot } = loop;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the driver's ports read committed props from async callbacks
   useLayoutEffect(() => {
     box.set(input);
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a replaced or disposed voice session publishes nothing more, so its recording ends for the loop here
+  useEffect(() => {
+    recorder.sessionChanged(input.session);
+  }, [recorder, input.session]);
 
   const lastRequestKey = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- switching thread cancels the recording for the old draft and seeds the new one's state

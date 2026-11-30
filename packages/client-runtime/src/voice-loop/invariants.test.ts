@@ -88,8 +88,11 @@ function naturalEvent(r: () => number, s: LoopState, now: number): LoopEvent | n
     case "settling":
       return { type: "released", seq: s.releaseSeq };
     case "listening":
+      // Now and then the recording is ended elsewhere (T25).
+      if (r() < 0.05) return { type: "recorderPhase", phase: "idle", ...tag };
       return r() < 0.6 ? { type: "speechStarted", since: now, ...tag } : { type: "tick" };
     case "hearing":
+      if (r() < 0.05) return { type: "recorderPhase", phase: "idle", ...tag };
       if (serverEndpointing) return r() < 0.5 ? { type: "speechEnded", ...tag } : { type: "tick" };
       return r() < 0.85 ? { type: "speechEnded", ...tag } : { type: "speechTooShort", ...tag };
     case "finishing": {
@@ -132,7 +135,7 @@ function randomEvent(r: () => number, s: LoopState, now: number): LoopEvent {
   if (roll < 0.21)
     return {
       type: "recorderPhase",
-      phase: pick(["recording", "error", "transcribing"]),
+      phase: pick(["recording", "error", "transcribing", "idle"]),
       errorCode: pick(["no-speech", "stream-failed", "microphone-blocked", "unavailable"]),
       ...tag,
     };

@@ -174,6 +174,20 @@ class FakeRecorder implements RecorderPort {
     void flush(3).then(() => this.release(op));
   }
 
+  /**
+   * Something other than the loop ends the recording: a question closing, dictation disabled,
+   * Esc or the indicator. T3's cancel publishes idle at once and releases the mic later.
+   */
+  endFromOutside() {
+    const sink = this.sink;
+    if (this.mic === "idle" || this.mic === "discarding" || !sink) return;
+    const op = ++this.op;
+    this.mic = "discarding";
+    this.sink = null;
+    sink.phase("idle");
+    void flush(3).then(() => this.release(op));
+  }
+
   released(): Promise<void> {
     if (this.mic === "idle") return Promise.resolve();
     return new Promise((resolve) => this.waiters.push(resolve));

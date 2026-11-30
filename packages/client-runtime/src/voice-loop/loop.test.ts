@@ -780,6 +780,33 @@ describe("other rows", () => {
     NodeAssert.equal(sim.state.held?.text, "held message");
   });
 
+  it("a recording ended elsewhere while arming, listening or hearing: released, listening again", () => {
+    for (const mode of ["arming", "listening", "hearing"] as const) {
+      const sim = new Sim();
+      if (mode === "arming") {
+        sim.send({ type: "enable", owner: OWNER, requests: [], grantedProfiles: ["Local"] });
+      } else {
+        sim.enable();
+        sim.utter("held message");
+      }
+      if (mode === "hearing") sim.send({ type: "speechStarted", since: sim.now, ...sim.tag() });
+      NodeAssert.equal(sim.state.mode, mode);
+      const ended = sim.tag();
+      sim.send({ type: "recorderPhase", phase: "idle", ...ended });
+      NodeAssert.equal(sim.state.mode, "settling", mode);
+      NodeAssert.equal(sim.state.after, "listen", mode);
+      NodeAssert.ok(sim.has("cancelRecording") && sim.has("awaitReleased"), mode);
+      NodeAssert.ok(!sim.has("startRecording") && !sim.has("startSession"), `${mode}: I3`);
+      sim.release();
+      NodeAssert.equal(sim.state.mode, "listening", mode);
+      NodeAssert.ok(sim.has("startRecording"), mode);
+      NodeAssert.notEqual(sim.state.rec, ended.rec, mode);
+      NodeAssert.deepEqual(sim.sent, [], mode);
+      NodeAssert.equal(sim.state.held?.text, mode === "arming" ? undefined : "held message");
+      NodeAssert.equal(sim.state.consecutiveErrors, 0, mode);
+    }
+  });
+
   it("T9: no speech re-listens silently", () => {
     const sim = new Sim();
     sim.enable();

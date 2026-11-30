@@ -1,4 +1,4 @@
-// The hands-free loop reducer (section 3, rows T1–T24, S1–S6; section 14.3,
+// The hands-free loop reducer (section 3, rows T1–T25, S1–S6; section 14.3,
 // rows P1–P7). Pure: step(state, event, now) → { state, effects }. No timers
 // and no I/O; the web driver turns effects into calls and feeds events back.
 
@@ -438,6 +438,17 @@ export function step(
       }
       // Ended with nothing routed or committed (empty, or the draft refused it): listen again.
       if (s.mode === "finishing" && event.phase === "idle") {
+        t.settle("listen");
+        break;
+      }
+      // T25: something else ended the recording (a question closing, Esc, the indicator, a
+      // disposed session). Nothing was heard to send: release and listen again.
+      if (
+        event.phase === "idle" &&
+        s.recorder === "active" &&
+        (s.mode === "arming" || s.mode === "listening" || s.mode === "hearing")
+      ) {
+        t.cancelRecording();
         t.settle("listen");
         break;
       }

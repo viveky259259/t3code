@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -21,6 +21,7 @@ import { act, render, stubGlobal } from "../../test/render";
 import { AppRouteModal } from "../components/AppRouteModal";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
+import { toastManager } from "../components/ui/toast";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
 import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
 import {
@@ -62,6 +63,7 @@ const mocks = vi.hoisted(() => ({
   recordingOptions: [] as SpeechTranscriptionOptions[],
   projectWords: {} as Record<string, SpeechCustomWords>,
   transcripts: [] as Array<string | Error>,
+  transcribeGate: null as Promise<void> | null,
   committed: vi.fn(),
   draft: "",
   storedDraft: "",
@@ -216,6 +218,7 @@ vi.mock("./browserVoiceInput", () => ({
                   ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${environmentId}`
                   : environmentId,
               );
+              if (mocks.transcribeGate) await mocks.transcribeGate;
               const next = mocks.transcripts.shift() ?? "dictated";
               if (next instanceof Error) throw next;
               return next;
@@ -264,7 +267,9 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.recordingOptions = [];
   mocks.projectWords = {};
   mocks.transcripts = [];
+  mocks.transcribeGate = null;
   mocks.committed.mockClear();
+  vi.mocked(toastManager.add).mockClear();
   mocks.draft = "";
   mocks.storedDraft = "";
 }
@@ -1074,4 +1079,129 @@ it("lets the user retry after a status failure without reselecting the destinati
   await act(() => mocks.voice.start());
   await act(() => mocks.voice.stop());
   expect(mocks.transcribeCalls).toEqual(["env-a"]);
+});
+
+describe("when every editor and the indicator unmount mid-recording", () => {
+  const layout = (mounted: boolean, persistent = true) =>
+    mounted ? (
+      <>
+        <Probe ownerKey="thread-a" persistent={persistent} />
+        <GlobalVoiceInputIndicator />
+      </>
+    ) : null;
+
+  it("finishes a stored thread draft's recording into it, then lets the session go", async () => {
+    setup({ destination: "env-a" });
+    mocks.storedDraft = "Earlier text";
+    await using screen = await render(layout(true));
+    await act(() => mocks.voice.start());
+    expect(mocks.voice.state.phase).toBe("recording");
+
+    await screen.rerender(layout(false));
+
+    await vi.waitFor(() => expect(mocks.storedDraft).toBe("Earlier text dictated"));
+    expect(mocks.transcribeCalls).toEqual(["env-a"]);
+    expect(mocks.committed).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(voiceStore.getSnapshot().recordings.size).toBe(0));
+    expect(vi.mocked(toastManager.add)).not.toHaveBeenCalled();
+  });
+
+  it("abandons an editor-only draft's recording", async () => {
+    setup({ destination: "env-a" });
+    mocks.storedDraft = "Earlier text";
+    await using screen = await render(layout(true, false));
+    await act(() => mocks.voice.start());
+
+    await screen.rerender(layout(false, false));
+
+    expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+    expect(mocks.transcribeCalls).toEqual([]);
+    expect(mocks.storedDraft).toBe("Earlier text");
+  });
+
+  it("tells the person when the finished recording could not be added", async () => {
+    setup({ destination: "env-a" });
+    mocks.storedDraft = "Earlier text";
+    mocks.transcripts = [new Error("inference failed")];
+    await using screen = await render(layout(true));
+    await act(() => mocks.voice.start());
+
+    await screen.rerender(layout(false));
+
+    await vi.waitFor(() =>
+      expect(vi.mocked(toastManager.add)).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error" }),
+      ),
+    );
+    expect(mocks.storedDraft).toBe("Earlier text");
+    expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+  });
+
+  it("keeps the same session when the layout comes back before the recording finishes", async () => {
+    setup({ destination: "env-a" });
+    mocks.storedDraft = "Earlier text";
+    let finishTranscription!: () => void;
+    mocks.transcribeGate = new Promise((resolve) => {
+      finishTranscription = resolve;
+    });
+    await using screen = await render(layout(true));
+    await act(() => mocks.voice.start());
+
+    await screen.rerender(layout(false));
+    await vi.waitFor(() => expect(mocks.transcribeCalls).toEqual(["env-a"]));
+    await screen.rerender(layout(true));
+    finishTranscription();
+
+    // The returning editor adopts the recording, so the transcript lands in the live editor.
+    await vi.waitFor(() =>
+      expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything()),
+    );
+    expect(mocks.storedDraft).toBe("Earlier text");
+    expect(mocks.platforms).toEqual(["env-a"]);
+    expect(vi.mocked(toastManager.add)).not.toHaveBeenCalled();
+  });
+
+  it("abandons the recording when consent was revoked first", async () => {
+    setup({ destination: "env-a" });
+    mocks.storedDraft = "Earlier text";
+    await using screen = await render(layout(true));
+    await act(() => mocks.voice.start());
+
+    setDestination(null);
+    await screen.rerender(layout(false));
+
+    expect(mocks.transcribeCalls).toEqual([]);
+    expect(mocks.storedDraft).toBe("Earlier text");
+    expect(voiceStore.getSnapshot().recordings.size).toBe(0);
+  });
+});
+
+it("abandons a stored thread draft's recording when the destination's connection drops", async () => {
+  setup({ destination: "env-a" });
+  mocks.storedDraft = "Earlier text";
+  const view = () => (
+    <>
+      <Probe ownerKey="thread-a" persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view());
+  await act(() => mocks.voice.start());
+
+  mocks.connected.delete("env-a");
+  await screen.rerender(view());
+
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(mocks.transcribeCalls).toEqual([]);
+  expect(mocks.storedDraft).toBe("Earlier text");
+});
+
+it("cancels an editor's background status probe when the editor unmounts", async () => {
+  setup({ destination: "env-a" });
+  mocks.statusGate = Deferred.makeUnsafe<void>();
+  await using screen = await render(<Probe />);
+
+  await screen.rerender(null);
+
+  await vi.waitFor(() => expect(mocks.statusInterrupted).toBe(1));
 });

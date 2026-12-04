@@ -20,7 +20,7 @@ import type {
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
 import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
@@ -119,10 +119,14 @@ export class VoiceInputSession {
   private readonly listeners = new Set<() => void>();
   private readonly activityListeners = new Set<() => void>();
   private disposed = false;
+  private readonly hasAudioConsent: () => boolean;
+  /** Set while a recording finishes with no editor or indicator holding the session. */
+  private detachedSettled: ((state: VoiceInputState) => void) | null = null;
 
   constructor(key: SessionKey) {
     this.key = key;
     const hasAudioConsent = bindAudioGrant(key.grantId);
+    this.hasAudioConsent = hasAudioConsent;
     let recordingPreferences:
       | {
           readonly cleanup: SpeechPostProcessingOptions | null;
@@ -260,6 +264,11 @@ export class VoiceInputSession {
         this.report();
         if (state.phase !== "recording" && state.phase !== "transcribing")
           this.publishActivity(SILENT_ACTIVITY);
+        if (this.detachedSettled && (state.phase === "idle" || state.phase === "error")) {
+          const settled = this.detachedSettled;
+          this.detachedSettled = null;
+          settled(state);
+        }
       },
     });
   }
@@ -332,8 +341,31 @@ export class VoiceInputSession {
     this.controller.ownerChanged();
   }
 
+  /**
+   * Nothing holds this session any more because its editors and the indicator unmounted. A
+   * stored draft's recording finishes into that draft first; `onSettled` runs once it has, with
+   * the final state. Returns false when there is nothing to finish, so the session can go now.
+   */
+  finishDetached(onSettled: (state: VoiceInputState) => void): boolean {
+    const target = this.target;
+    const phase = this.controller.currentState.phase;
+    if (this.disposed || !target?.persistent || !this.hasAudioConsent()) return false;
+    if (phase !== "recording" && phase !== "transcribing" && phase !== "post-processing")
+      return false;
+    // The hands-free loop went with its editor, so the transcript goes into the stored draft.
+    if (target.handsFree) {
+      const { handsFree: _handsFree, ...draftOnly } = target;
+      this.target = draftOnly;
+      this.publish({ ...this.snapshot, target: draftOnly });
+    }
+    this.detachedSettled = onSettled;
+    if (phase === "recording") void this.controller.stop();
+    return true;
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.detachedSettled = null;
     this.controller.dispose();
     this.target = null;
     voiceStore.report(this, null);
@@ -387,23 +419,48 @@ function findSession(key: SessionKey): VoiceInputSession | null {
   return null;
 }
 
-/** Every holder of a destination shares one session; the last release disposes it. */
-function retainVoiceInputSession(key: SessionKey): () => void {
+function notifyRegistry(): void {
+  for (const listener of registryListeners) listener();
+}
+
+function discardSession(session: VoiceInputSession): void {
+  sessions.delete(session);
+  session.dispose();
+  notifyRegistry();
+}
+
+/** A recording that finished with nothing holding its session; a returning holder keeps it. */
+function settleDetachedSession(session: VoiceInputSession, state: VoiceInputState): void {
+  if ((sessions.get(session) ?? 0) > 0) return;
+  discardSession(session);
+  if (state.phase === "error")
+    toastManager.add({
+      type: "error",
+      title: m(msg("Your recording was not added to its draft")),
+      description: state.error ?? undefined,
+    });
+}
+
+/**
+ * Every holder of a destination shares one session; the last release disposes it. When that
+ * release comes from unmounting (leaving the chat layout), a stored draft's recording finishes
+ * into its draft first. Any other release, such as a new destination or a dropped connection,
+ * abandons the recording at once.
+ */
+function retainVoiceInputSession(key: SessionKey): (unmounting: boolean) => void {
   const session = findSession(key) ?? new VoiceInputSession(key);
   sessions.set(session, (sessions.get(session) ?? 0) + 1);
-  for (const listener of registryListeners) listener();
+  notifyRegistry();
   let released = false;
-  return () => {
+  return (unmounting) => {
     if (released) return;
     released = true;
-    const count = (sessions.get(session) ?? 1) - 1;
-    if (count > 0) {
-      sessions.set(session, count);
-      return;
-    }
-    sessions.delete(session);
-    session.dispose();
-    for (const listener of registryListeners) listener();
+    const count = Math.max(0, (sessions.get(session) ?? 1) - 1);
+    sessions.set(session, count);
+    if (count > 0) return;
+    const finishing =
+      unmounting && session.finishDetached((state) => settleDetachedSession(session, state));
+    if (!finishing) discardSession(session);
   };
 }
 
@@ -420,10 +477,21 @@ export function useRetainedVoiceInputSession(input: {
   readonly cloudModel?: CloudSpeechModelId | undefined;
 }): VoiceInputSession | null {
   const { prepared, grantId, cloudProvider, cloudModel } = input;
+  const unmountingRef = useRef(false);
+  // Declared before the retaining effect, so on unmount this cleanup runs first and the release
+  // can tell leaving (finish a stored draft's recording) from a destination change (abandon it).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks the unmount the release below reads
+  useEffect(() => {
+    unmountingRef.current = false;
+    return () => {
+      unmountingRef.current = true;
+    };
+  }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
   useEffect(() => {
     if (!prepared || !grantId || typeof navigator === "undefined") return;
-    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
+    const release = retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
+    return () => release(unmountingRef.current);
   }, [prepared, grantId, cloudProvider, cloudModel]);
   return useSyncExternalStore(subscribeRegistry, () =>
     prepared && grantId ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,

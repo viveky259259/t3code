@@ -37,6 +37,7 @@ import { useEnvironment } from "../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
+import { createSpeechStatusProbes } from "./speechStatusProbe";
 import { useAudioChoice } from "./voiceConsent";
 import {
   presentVoiceOwner,
@@ -57,20 +58,9 @@ const INITIAL_SETUP = {
 };
 
 // Every mounted editor shares one status probe per destination; starting a recording refreshes it.
-const statusProbes = new WeakMap<PreparedConnection, Promise<EnvironmentSpeechStatus>>();
-function probeSpeechStatus(
-  prepared: PreparedConnection,
-  refresh?: { readonly signal?: AbortSignal },
-) {
-  const cached = refresh ? undefined : statusProbes.get(prepared);
-  if (cached) return cached;
-  const probe = runEnvironmentSpeech(getEnvironmentSpeechStatus(prepared), refresh);
-  statusProbes.set(prepared, probe);
-  probe.catch(() => {
-    if (statusProbes.get(prepared) === probe) statusProbes.delete(prepared);
-  });
-  return probe;
-}
+const probeSpeechStatus = createSpeechStatusProbes<PreparedConnection, EnvironmentSpeechStatus>({
+  run: (prepared, signal) => runEnvironmentSpeech(getEnvironmentSpeechStatus(prepared), { signal }),
+});
 
 type DraftInput = {
   readonly text: string;
@@ -233,17 +223,15 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes the chosen environment's speech status once its connection is available
   useEffect(() => {
     if (!prepared || cloudProvider) return;
-    let disposed = false;
-    void probeSpeechStatus(prepared)
+    const mounted = new AbortController();
+    void probeSpeechStatus(prepared, { signal: mounted.signal })
       .then((value) => {
-        if (!disposed) setStatus({ prepared, value });
+        if (!mounted.signal.aborted) setStatus({ prepared, value });
       })
       .catch(() => {
-        if (!disposed) setStatus({ prepared, value: null });
+        if (!mounted.signal.aborted) setStatus({ prepared, value: null });
       });
-    return () => {
-      disposed = true;
-    };
+    return () => mounted.abort();
   }, [prepared, cloudProvider]);
   const currentStatus = !cloudProvider && status?.prepared === prepared ? status.value : null;
   const setupModelId = setup.model?.id;
@@ -426,7 +414,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const doneWaiting = () => waiting.abort();
     let latestStatus: EnvironmentSpeechStatus;
     try {
-      latestStatus = await probeSpeechStatus(prepared, { signal: waiting.signal });
+      latestStatus = await probeSpeechStatus(prepared, { signal: waiting.signal, refresh: true });
     } catch (error) {
       doneWaiting();
       if (!stillCurrent()) return;
@@ -488,7 +476,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         }
       }
       if (request !== startRequestRef.current) return;
-      const next = await probeSpeechStatus(prepared, {});
+      const next = await probeSpeechStatus(prepared, { refresh: true });
       if (request !== startRequestRef.current) return;
       setStatus({ prepared, value: next });
       const ready =

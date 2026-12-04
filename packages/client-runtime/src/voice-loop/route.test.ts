@@ -139,7 +139,7 @@ describe("questions", () => {
 
 describe("routing order (section 5)", () => {
   const none = { requests: new Map(), held: null };
-  const held = { requests: new Map(), held: { start: 0, text: "hi", deadline: 1 } };
+  const held = { requests: new Map(), held: { start: 0, text: "hi", deadline: 1, parts: [2] } };
   it("a request comes first and refuses anything else", () => {
     const requests = seedRequests([approval("a")]);
     NodeAssert.deepEqual(route("no", { requests, held: null }), {
@@ -147,7 +147,7 @@ describe("routing order (section 5)", () => {
       action: { kind: "answer", requestId: "a", decision: "decline" },
     });
     NodeAssert.equal(route("cancel", { requests, held: held.held }).kind, "consumed");
-    const refused = route("what does it run?", { requests, held: null });
+    const refused = route("ship it later", { requests, held: null });
     NodeAssert.equal(refused.kind === "consumed" && refused.action.kind, "refused");
     // "Cancel" answers the request, not the held message.
     const cancel = route("cancel", { requests, held: held.held });

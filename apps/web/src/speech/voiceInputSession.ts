@@ -62,7 +62,10 @@ export type VoiceInputTarget = {
 };
 
 export type VoiceInputHandsFreeHooks = {
-  readonly routeTranscript: (transcript: string) => "consumed" | "message";
+  /** `{ message }` commits that text instead (command mode strips "tell it"). */
+  readonly routeTranscript: (
+    transcript: string,
+  ) => "consumed" | "message" | { readonly message: string };
   readonly onCommitted: (inserted: { readonly start: number; readonly text: string }) => void;
   readonly onLevel: (level: number) => void;
   readonly onText: (text: string) => void;

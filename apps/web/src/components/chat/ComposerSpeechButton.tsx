@@ -141,6 +141,8 @@ export function ComposerSpeechButton(props: {
 export function ComposerHandsFreeButton(props: {
   on: boolean;
   mode: string;
+  /** I9: asleep and command-only are shown, never hidden. */
+  listenMode?: "normal" | "command" | "asleep";
   countdownSeconds: number | null;
   disabled?: boolean;
   onToggle(): void;
@@ -150,13 +152,17 @@ export function ComposerHandsFreeButton(props: {
     ? null
     : props.mode === "paused"
       ? gt("Paused")
-      : props.countdownSeconds !== null
-        ? gt("Sending in {seconds}", { seconds: props.countdownSeconds })
-        : props.mode === "hearing"
-          ? gt("Hearing you")
-          : props.mode === "listening"
-            ? gt("Listening")
-            : gt("Working");
+      : props.listenMode === "asleep"
+        ? gt("Asleep: say wake up")
+        : props.listenMode === "command" && props.countdownSeconds === null
+          ? gt("Commands only")
+          : props.countdownSeconds !== null
+            ? gt("Sending in {seconds}", { seconds: props.countdownSeconds })
+            : props.mode === "hearing"
+              ? gt("Hearing you")
+              : props.mode === "listening"
+                ? gt("Listening")
+                : gt("Working");
   const label = !props.on
     ? gt("Start hands-free voice")
     : props.mode === "paused"

@@ -147,12 +147,13 @@ class FakeRecorder implements RecorderPort {
       this.release(op);
       return;
     }
-    if (decision === "message") {
+    if (decision !== "consumed") {
+      const text = decision === "message" ? raw : decision.message;
       sink.phase("post-processing");
       await flush(2);
       if (op !== this.op) return;
       const draft = this.world.draftOf(this.world.owner);
-      const piece = draft.length > 0 ? ` ${raw}` : raw;
+      const piece = draft.length > 0 ? ` ${text}` : text;
       this.world.setDraft(this.world.owner, draft + piece);
       sink.committed(draft.length, piece);
     }
@@ -224,6 +225,7 @@ export class FakeWorld {
   selections: { questionId: string; value: string }[] = [];
   advanced: string[] = [];
   spoken: { text: string; providerId: string }[] = [];
+  earcons: string[] = [];
   consentAsked: string[] = [];
   /** Pending clips; tests end them with endClip(). A stopped clip may report late. */
   clips: { text: string; stopped: boolean; resolve: () => void; reject: () => void }[] = [];
@@ -300,6 +302,7 @@ export class FakeWorld {
           for (const clip of this.clips) clip.stopped = true;
         },
         unlock: () => {},
+        earcon: (kind) => this.earcons.push(kind),
       },
       ui: {
         toast: (message) => this.toasts.push(message),

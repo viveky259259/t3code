@@ -25,7 +25,17 @@ export type QuestionOption = { label: string; value: string };
  * also needs the offered decisions and the options, so the snapshot carries them.
  */
 export type RequestInfo =
-  | { id: string; kind: "approval"; choices: ApprovalChoice[]; summary?: string }
+  | {
+      id: string;
+      kind: "approval";
+      choices: ApprovalChoice[];
+      /** The decisive fact, said first: "Run npm test". */
+      summary?: string;
+      /** Read on "details": the full command, file or reason. */
+      detail?: string;
+      /** A destructive command or a permission change: grants need a check code (T31). */
+      risk?: "high";
+    }
   | {
       id: string;
       kind: "question";
@@ -34,7 +44,13 @@ export type RequestInfo =
       summary?: string;
     };
 
-export type OpenRequest = RequestInfo & { pendingGrant: GrantDecision | null };
+export type OpenRequest = RequestInfo & {
+  pendingGrant: GrantDecision | null;
+  /** T31: the two-digit code a high-risk grant needs with "confirm". */
+  checkCode: string | null;
+  /** T29: refusals in a row on this request. */
+  misses: number;
+};
 
 export type ProviderAdapter =
   | "openai-compatible"
@@ -92,6 +108,21 @@ export type SpeakItem = { text: string; priority: SpeakPriority; requestId?: str
 
 export type After = "listen" | "send" | "play" | "pause" | "off";
 
+/** Revision 5: command-only and sleep (T26–T28). */
+export type ListenMode = "normal" | "command" | "asleep";
+
+/** Revision 5: short tones (section 3.3). */
+export type EarconKind =
+  | "listening"
+  | "heard"
+  | "holding"
+  | "countdown"
+  | "sent"
+  | "refused"
+  | "needs-you"
+  | "sleep"
+  | "wake";
+
 /**
  * The mic as the loop knows it, so I3 (start only after release) is checkable:
  * active after a start, releasing after stop or cancel until `released`.
@@ -101,7 +132,8 @@ export type RecorderState = "idle" | "active" | "releasing";
 export type LoopState = {
   mode: LoopMode;
   ownerKey: string | null;
-  held: { start: number; text: string; deadline: number | null } | null;
+  /** `parts` holds the length of each part, for "scratch that last bit". */
+  held: { start: number; text: string; deadline: number | null; parts: number[] } | null;
   requests: Map<string, OpenRequest>;
   speech: { since: number; quietSince: number | null } | null;
   turnRunning: boolean;
@@ -112,6 +144,16 @@ export type LoopState = {
   lastActivityAt: number;
   profile: VoiceProfile;
   pendingProfile: VoiceProfile | null;
+  // Revision 5.
+  listenMode: ListenMode;
+  /** The last prompt said (or shown), for "say again". */
+  lastSpoken: string | null;
+  /** The last raw transcript, for "what did you hear?". */
+  lastHeard: string | null;
+  /** T29: pause once the queued words have been said. */
+  pauseAfterSpeech: boolean;
+  /** T30: the countdown second that last beeped. */
+  countdownBeep: number | null;
 
   // Bookkeeping the table needs but section 3.1 leaves implicit.
   recorder: RecorderState;
@@ -148,17 +190,36 @@ export type RecorderPhase =
 export type RouteAction =
   | { kind: "answer"; requestId: string; decision: "decline" | "cancel" }
   | { kind: "grant-pending"; requestId: string; decision: GrantDecision; label: string }
-  | { kind: "confirm"; requestId: string }
+  /** `code` is the check code said with "confirm", if any (T31). */
+  | { kind: "confirm"; requestId: string; code?: string }
   | { kind: "select"; requestId: string; values: string[] }
   | { kind: "advance"; requestId: string }
   | { kind: "refused"; requestId: string; hint: RefusalHint }
+  /** Revision 5: "details", "repeat" while a request is open. */
+  | { kind: "inspect"; requestId: string }
+  /** "What did you hear?" */
+  | { kind: "heard" }
+  /** "Say again" with no request open. */
+  | { kind: "repeat" }
+  | { kind: "read-back" }
+  | { kind: "scratch-last" }
+  | { kind: "sleep" }
+  | { kind: "wake" }
+  /** Asleep: anything but "wake up". */
+  | { kind: "ignored" }
+  | { kind: "listen-mode"; mode: "normal" | "command" }
+  /** Command-only mode: a message without "tell it". */
+  | { kind: "command-only" }
   | { kind: "send" }
   | { kind: "cancel" }
   | { kind: "stop" }
   /** Spoken switching (section 14.3), only to a granted profile. */
   | { kind: "switch"; profile: VoiceProfile };
 
-export type RouteResult = { kind: "consumed"; action: RouteAction } | { kind: "message" };
+/** A message may carry replacement text: command mode strips its "tell it". */
+export type RouteResult =
+  | { kind: "consumed"; action: RouteAction }
+  | { kind: "message"; text?: string };
 
 export type TurnOutcome = "completed" | "failed" | "stopped";
 
@@ -176,8 +237,9 @@ export type LoopEvent =
   | ({ type: "speechEnded" } & Tag)
   | ({ type: "speechTooShort" } & Tag)
   | ({ type: "capReached" } & Tag)
-  | ({ type: "routed"; result: RouteResult } & Tag)
-  | ({ type: "committed"; start: number; text: string } & Tag)
+  /** `heard` is the raw transcript, for "what did you hear?". */
+  | ({ type: "routed"; result: RouteResult; heard?: string } & Tag)
+  | ({ type: "committed"; start: number; text: string; heard?: string } & Tag)
   | ({ type: "providerError"; code: string } & Tag)
   | { type: "draftEdited" }
   | { type: "manualSend" }
@@ -210,6 +272,7 @@ export type Effect =
   | { type: "toast"; message: string }
   | { type: "setEditorFrozen"; frozen: boolean }
   | { type: "unlockAudio" }
+  | { type: "earcon"; kind: EarconKind }
   | { type: "requestConsent"; profile: VoiceProfile };
 
 export type LoopConfig = {
@@ -232,6 +295,8 @@ export type LoopConfig = {
   maxUtteranceMs: number;
   /** Resolves spoken and on-screen wording in the active language. */
   resolve: MFunctionType;
+  /** Revision 5: short tones for listening, holding, sent and the like. */
+  earcons: boolean;
 };
 
 export const DEFAULT_CONFIG: LoopConfig = {
@@ -243,6 +308,7 @@ export const DEFAULT_CONFIG: LoopConfig = {
   fallback: null,
   maxUtteranceMs: 60_000,
   resolve: mFallback,
+  earcons: true,
 };
 
 export const LOCAL_PROFILE: VoiceProfile = {

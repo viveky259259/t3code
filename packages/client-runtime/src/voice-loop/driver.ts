@@ -17,6 +17,7 @@ import { toastText } from "./prompts.ts";
 import { route } from "./route.ts";
 import type {
   Decision,
+  EarconKind,
   Effect,
   LoopConfig,
   LoopEvent,
@@ -38,9 +39,10 @@ export interface RecorderSink {
   durationLimit(): void;
   /**
    * The controller's `routeTranscript` hook (section 1.3), called with the raw
-   * transcript before cleanup. "consumed" skips cleanup and commit.
+   * transcript before cleanup. "consumed" skips cleanup and commit; `{ message }`
+   * commits that text instead (command mode, revision 5).
    */
-  routeTranscript(raw: string): "consumed" | "message";
+  routeTranscript(raw: string): "consumed" | "message" | { readonly message: string };
   /** The span actually inserted by `commitDraft`, after cleanup and spacing. */
   committed(start: number, text: string): void;
   /** A speech provider's error (CloudSpeechError reason). */
@@ -83,6 +85,8 @@ export interface Ports {
     speak(text: string, tts: NonNullable<VoiceProfile["tts"]>): Promise<void>;
     stop(): void;
     unlock(): void;
+    /** Revision 5: a short tone; optional, so a port without one stays silent. */
+    earcon?(kind: EarconKind): void;
   };
   ui: {
     toast(message: string): void;
@@ -190,6 +194,8 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
   }
 
   function sinkFor(tag: Tag): RecorderSink {
+    // The raw transcript of this recording, for "what did you hear?" (revision 5).
+    let heard: string | null = null;
     const provider = () => endpointing(state.profile) === "provider";
     const detecting = () => state.mode === "listening" || state.mode === "hearing";
     return {
@@ -224,12 +230,21 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
         if (!current(tag) || state.mode !== "finishing") return "consumed";
         if (raw.trim() === "") return "message";
         const result = route(raw, state, profiles());
-        if (result.kind === "message") return "message";
-        later({ type: "routed", result, ...tag });
+        heard = raw;
+        if (result.kind === "message")
+          return result.text === undefined ? "message" : { message: result.text };
+        later({ type: "routed", result, heard: raw, ...tag });
         return "consumed";
       },
       committed: (start, text) => {
-        if (current(tag)) later({ type: "committed", start, text, ...tag });
+        if (current(tag))
+          later({
+            type: "committed",
+            start,
+            text,
+            ...(heard === null ? {} : { heard }),
+            ...tag,
+          });
       },
       providerError: (code) => {
         if (!current(tag)) return;
@@ -369,6 +384,9 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
         return;
       case "requestConsent":
         ports.ui.requestConsent(effect.profile);
+        return;
+      case "earcon":
+        ports.speech.earcon?.(effect.kind);
         return;
     }
   }

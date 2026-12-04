@@ -7,10 +7,13 @@ const MAX_SUMMARY_WORDS = 40;
 
 export type RefusalHint = "approval" | "question" | "nothing-to-confirm";
 
+const MAX_DETAIL_WORDS = 40;
+
 export function requestPrompt(request: RequestInfo, resolve: MFunctionType = mFallback): string {
   if (request.kind === "approval") {
+    // Revision 5: lead with the decisive fact, as a question.
     return request.summary
-      ? resolve(msg("{summary}. Say approve or decline.", { summary: trimEnd(request.summary) }))
+      ? resolve(msg("{summary}? Say approve or decline.", { summary: trimEnd(request.summary) }))
       : resolve(msg("Approval needed. Say approve or decline."));
   }
   const options = request.options
@@ -26,19 +29,80 @@ export function requestPrompt(request: RequestInfo, resolve: MFunctionType = mFa
   return [intro, options, ask].filter(Boolean).join(" ");
 }
 
-export function confirmPrompt(label: string, resolve: MFunctionType = mFallback): string {
-  return resolve(msg("{label}? Say confirm.", { label: trimEnd(label) }));
+/** "4 7": said digit by digit. */
+function spokenCode(code: string): string {
+  return code.split("").join(" ");
 }
 
-export function refusalPrompt(hint: RefusalHint, resolve: MFunctionType = mFallback): string {
+export function confirmPrompt(
+  label: string,
+  resolve: MFunctionType = mFallback,
+  code: string | null = null,
+): string {
+  return code === null
+    ? resolve(msg("{label}? Say confirm.", { label: trimEnd(label) }))
+    : resolve(
+        msg("{label}? Say confirm {code}.", { label: trimEnd(label), code: spokenCode(code) }),
+      );
+}
+
+/** T31: "confirm" without the check code. */
+export function codeNeededPrompt(code: string, resolve: MFunctionType = mFallback): string {
+  return resolve(msg("Say confirm {code}.", { code: spokenCode(code) }));
+}
+
+export function wrongCodePrompt(resolve: MFunctionType = mFallback): string {
+  return resolve(msg("That code didn't match. Say approve again."));
+}
+
+/** Inspection: the request again, with its detail. */
+export function detailPrompt(request: RequestInfo, resolve: MFunctionType = mFallback): string {
+  if (request.kind !== "approval" || !request.detail) return requestPrompt(request, resolve);
+  const words = request.detail.replace(/`/g, "").replace(/\s+/g, " ").trim().split(" ");
+  const detail = words.slice(0, MAX_DETAIL_WORDS).join(" ");
+  const intro = request.summary ? `${trimEnd(request.summary)}. ` : "";
+  return `${intro}${trimEnd(detail)}. ${resolve(msg("Say approve or decline."))}`;
+}
+
+/** T29: the hint gets more specific with each miss; the third sends you to the screen. */
+export function refusalPrompt(
+  hint: RefusalHint,
+  resolve: MFunctionType = mFallback,
+  misses = 1,
+): string {
+  if (hint !== "nothing-to-confirm" && misses >= 3)
+    return resolve(msg("Use the screen to answer."));
   switch (hint) {
     case "approval":
-      return resolve(msg("Not sent: say approve or decline."));
+      return misses === 2
+        ? resolve(msg("Say approve, decline, or details."))
+        : resolve(msg("Not sent: say approve or decline."));
     case "question":
-      return resolve(msg("Not sent: say an option number."));
+      return misses === 2
+        ? resolve(msg("Say an option number, done, or details."))
+        : resolve(msg("Not sent: say an option number."));
     case "nothing-to-confirm":
       return resolve(msg("Nothing to confirm. Say approve or decline."));
   }
+}
+
+export function commandOnlyPrompt(resolve: MFunctionType = mFallback): string {
+  return resolve(msg("Command mode: start with 'tell it'."));
+}
+
+export function heardPrompt(heard: string | null, resolve: MFunctionType = mFallback): string {
+  return heard
+    ? resolve(msg("I heard: {heard}", { heard: heard.trim() }))
+    : resolve(msg("I haven't heard anything yet."));
+}
+
+export function listenModePrompt(
+  mode: "normal" | "command",
+  resolve: MFunctionType = mFallback,
+): string {
+  return mode === "command"
+    ? resolve(msg("Command mode. Start messages with 'tell it'."))
+    : resolve(msg("Dictation mode."));
 }
 
 export function turnEndedSpeech(
@@ -75,7 +139,10 @@ export type ToastKind =
   | "declined"
   | "cancelled"
   | "approved"
-  | "send-failed";
+  | "send-failed"
+  | "nothing-to-repeat"
+  | "nothing-held"
+  | "asleep";
 
 export function toastText(kind: ToastKind, resolve: MFunctionType = mFallback): string {
   switch (kind) {
@@ -95,6 +162,12 @@ export function toastText(kind: ToastKind, resolve: MFunctionType = mFallback): 
       return resolve(msg("Approved."));
     case "send-failed":
       return resolve(msg("Couldn't send the message."));
+    case "nothing-to-repeat":
+      return resolve(msg("Nothing to repeat."));
+    case "nothing-held":
+      return resolve(msg("No message is held."));
+    case "asleep":
+      return resolve(msg("Asleep. Say wake up."));
   }
 }
 

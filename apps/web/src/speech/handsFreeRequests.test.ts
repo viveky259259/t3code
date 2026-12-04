@@ -48,3 +48,45 @@ describe("handsFreeRequests", () => {
     ]);
   });
 });
+
+describe("handsFreeRequests, revision 5", () => {
+  const base = { activeQuestion: null, defaultOptions: defaults, resolveLabel: (l: string) => l };
+
+  it("leads with the decisive fact, keeps the detail, and flags destructive commands", () => {
+    const [plain, risky, permission] = handsFreeRequests({
+      ...base,
+      approvals: [
+        { requestId: "a", requestKind: "command", detail: "npm test --workspace web" },
+        { requestId: "b", requestKind: "command", detail: "rm -rf build\nls" },
+        { requestId: "c", requestKind: "permission", reason: "Needs network access" },
+      ],
+    });
+    expect(plain).toMatchObject({
+      summary: "Run npm test --workspace web",
+      detail: "npm test --workspace web",
+    });
+    expect(plain).not.toHaveProperty("risk");
+    expect(risky).toMatchObject({ summary: "Run rm -rf build", risk: "high" });
+    expect(permission).toMatchObject({
+      summary: "Allow more access",
+      detail: "Needs network access",
+      risk: "high",
+    });
+  });
+
+  it("shortens a long command in the summary", () => {
+    const [request] = handsFreeRequests({
+      ...base,
+      approvals: [
+        {
+          requestId: "a",
+          requestKind: "command",
+          detail: "one two three four five six seven eight nine ten eleven twelve thirteen",
+        },
+      ],
+    });
+    expect(request).toMatchObject({
+      summary: "Run one two three four five six seven eight nine ten…",
+    });
+  });
+});

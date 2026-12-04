@@ -133,12 +133,13 @@ export class Sim {
     this.speakAndStop();
     const result = route(text, this.state, profiles);
     if (result.kind === "consumed") {
-      this.send({ type: "routed", result, ...this.tag() });
+      this.send({ type: "routed", result, heard: text, ...this.tag() });
     } else {
-      const piece = this.draft.length > 0 ? ` ${text}` : text;
+      const message = result.text ?? text;
+      const piece = this.draft.length > 0 ? ` ${message}` : message;
       const start = this.draft.length;
       this.draft += piece;
-      this.send({ type: "committed", start, text: piece, ...this.tag() });
+      this.send({ type: "committed", start, text: piece, heard: text, ...this.tag() });
     }
     this.release();
     return result;

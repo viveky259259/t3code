@@ -397,3 +397,113 @@ export function isAdvance(utterance: string): boolean {
   const words = trimFillers(normalizedWords(utterance), LEADING_FILLERS, TRAILING_FILLERS);
   return ADVANCE.includes(phrase(words));
 }
+
+// Revision 5 (phase A, item 1): inspection keeps a pending grant, and
+// high-risk grants need a spoken two-digit check code.
+const INSPECTION: readonly string[] = [
+  "details",
+  "more details",
+  "the details",
+  "what does it run",
+  "what does it do",
+  "what will it run",
+  "what is it",
+  "what is that",
+  "what's that",
+  "what's it",
+  "tell me more",
+  "repeat",
+  "repeat that",
+  "repeat it",
+  "say again",
+  "say that again",
+  "say it again",
+];
+
+export function isInspection(utterance: string): boolean {
+  const words = trimFillers(normalizedWords(utterance), LEADING_FILLERS, TRAILING_FILLERS);
+  return INSPECTION.includes(phrase(words));
+}
+
+const DIGIT_WORDS: Record<string, string> = {
+  zero: "0",
+  oh: "0",
+  one: "1",
+  won: "1",
+  two: "2",
+  to: "2",
+  too: "2",
+  three: "3",
+  four: "4",
+  for: "4",
+  five: "5",
+  six: "6",
+  seven: "7",
+  eight: "8",
+  ate: "8",
+  nine: "9",
+};
+const TENS_WORDS: Record<string, string> = {
+  twenty: "2",
+  thirty: "3",
+  forty: "4",
+  fifty: "5",
+  sixty: "6",
+  seventy: "7",
+  eighty: "8",
+  ninety: "9",
+};
+
+/** "47", "4 7", "four seven", "forty seven": the digits said, or null if anything else is. */
+function spokenDigits(words: readonly string[]): string | null {
+  let digits = "";
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (/^\d+$/.test(word)) digits += word;
+    else if (DIGIT_WORDS[word]) digits += DIGIT_WORDS[word];
+    else if (TENS_WORDS[word]) {
+      const next = words[i + 1];
+      const ones = next === undefined ? undefined : DIGIT_WORDS[next];
+      if (ones !== undefined && ones !== "0") {
+        digits += TENS_WORDS[word] + ones;
+        i += 1;
+      } else digits += `${TENS_WORDS[word]}0`;
+    } else return null;
+  }
+  return digits.length > 0 ? digits : null;
+}
+
+/**
+ * "Confirm" alone gives `{ code: null }`; "confirm four seven" gives
+ * `{ code: "47" }`. Anything else after "confirm" is not a confirmation.
+ */
+export function parseConfirm(utterance: string): { code: string | null } | null {
+  const words = trimFillers(normalizedWords(utterance), LEADING_FILLERS, TRAILING_FILLERS);
+  if (words[0] !== "confirm" && words[0] !== "confirmed") return null;
+  const rest = words.slice(1);
+  if (rest.length === 0) return { code: null };
+  const code = spokenDigits(rest);
+  return code === null ? null : { code };
+}
+
+const HIGH_RISK_COMMANDS: readonly RegExp[] = [
+  /\brm\s+(?:-[a-z]*\s+)*-[a-z]*[rf]/i,
+  /\bgit\s+push\b.*(?:--force\b|--force-with-lease\b|\s-f\b)/i,
+  /\bgit\s+reset\s+--hard\b/i,
+  /\bgit\s+clean\s+-[a-z]*f/i,
+  /\bgit\s+branch\s+-D\b/,
+  /\bsudo\b/i,
+  /\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i,
+  /\b(?:drop|truncate)\s+(?:table|database|schema)\b/i,
+  /\bmkfs\b/i,
+  /\bdd\s+if=/i,
+  /\bchmod\s+-R\s+777\b/i,
+  /\bkubectl\s+delete\b/i,
+  /\bterraform\s+(?:destroy|apply\s+-auto-approve)\b/i,
+  /\bdocker\s+(?:system\s+prune|rm\s+-f|volume\s+rm)\b/i,
+];
+
+/** A command that deletes, overwrites or escalates: its grant needs a check code. */
+export function highRiskCommand(command: string): boolean {
+  return HIGH_RISK_COMMANDS.some((pattern) => pattern.test(command));
+}

@@ -247,7 +247,7 @@ describe("requests (tests 10–16)", () => {
     drop.enable([approval("a")]);
     drop.utter("yes");
     drop.finishPlayback();
-    drop.utter("what does it run?");
+    drop.utter("ship it later");
     NodeAssert.equal(drop.state.requests.get("a")?.pendingGrant, null);
     drop.finishPlayback();
     drop.utter("confirm");
@@ -313,7 +313,7 @@ describe("requests (tests 10–16)", () => {
   it("unmatched speech while a request is open is refused, not drafted", () => {
     const sim = new Sim();
     sim.enable([approval("a")]);
-    sim.utter("what does it run?");
+    sim.utter("ship it later");
     NodeAssert.equal(sim.draft, "");
     NodeAssert.equal(sim.find("speak")?.text, "Not sent: say approve or decline.");
   });
@@ -393,7 +393,7 @@ describe("playback (tests 17–19)", () => {
     sim.send({ type: "requestsChanged", list: [approval("a", { summary: "Run npm test" })] });
     sim.send({ type: "committed", start: 0, text: "hi", ...sim.tag() });
     sim.release();
-    NodeAssert.equal(sim.find("speak")?.text, "Run npm test. Say approve or decline.");
+    NodeAssert.equal(sim.find("speak")?.text, "Run npm test? Say approve or decline.");
   });
 
   it("a profile without TTS shows prompts instead of playing them", () => {

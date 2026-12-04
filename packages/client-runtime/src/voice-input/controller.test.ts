@@ -251,6 +251,20 @@ describe("environment voice input", () => {
     expect(onCommitted).toHaveBeenCalledWith({ start: 6, text: "new text" });
   });
 
+  it("commits the replacement text a router gives, and cleans that up (command mode)", async () => {
+    const postProcess = vi.fn(async (text: string) => text);
+    const onCommitted = vi.fn();
+    const harness = createHarness({
+      postProcess,
+      onCommitted,
+      routeTranscript: () => ({ message: "rename it" }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(postProcess).toHaveBeenCalledWith("rename it", expect.anything());
+    expect(onCommitted).toHaveBeenCalledWith({ start: 6, text: "rename it" });
+  });
+
   it("releases the microphone when a start error is cancelled from its own callback", async () => {
     let controller: VoiceInputController | null = null;
     const failing = createHarness({

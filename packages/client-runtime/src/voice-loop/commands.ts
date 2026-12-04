@@ -66,3 +66,80 @@ export function heldCommand(text: string): "send" | "cancel" | null {
 export function isStopListening(text: string): boolean {
   return STOP_LISTENING_PHRASES.includes(commandPhrase(text));
 }
+
+// Revision 5 (phase A): escape, recovery and mode commands. Whole utterances only.
+const SLEEP_PHRASES: readonly string[] = ["sleep", "go to sleep", "sleep now"];
+const WAKE_PHRASES: readonly string[] = ["wake up", "wake", "wake up now"];
+const REPEAT_PHRASES: readonly string[] = [
+  "say again",
+  "say that again",
+  "say it again",
+  "repeat",
+  "repeat that",
+  "repeat it",
+  "come again",
+];
+const READ_BACK_PHRASES: readonly string[] = [
+  "read it back",
+  "read that back",
+  "read back",
+  "read me the message",
+  "read the message",
+];
+const SCRATCH_LAST_PHRASES: readonly string[] = [
+  "scratch that last bit",
+  "scratch the last bit",
+  "scratch the last part",
+  "delete the last bit",
+  "delete the last part",
+  "remove the last part",
+];
+const HEARD_PHRASES: readonly string[] = [
+  "what did you hear",
+  "what did you hear me say",
+  "what did i say",
+];
+const COMMAND_MODE_PHRASES: readonly string[] = ["command mode", "command only", "commands only"];
+const NORMAL_MODE_PHRASES: readonly string[] = [
+  "dictation mode",
+  "normal mode",
+  "exit command mode",
+  "leave command mode",
+];
+
+export type LoopCommandKind =
+  | "stop"
+  | "sleep"
+  | "wake"
+  | "repeat"
+  | "read-back"
+  | "scratch-last"
+  | "heard"
+  | "command-mode"
+  | "normal-mode";
+
+/** The escape, recovery or mode command an utterance is, if it is one. */
+export function loopCommand(text: string): LoopCommandKind | null {
+  const said = commandPhrase(text);
+  if (STOP_LISTENING_PHRASES.includes(said)) return "stop";
+  if (SLEEP_PHRASES.includes(said)) return "sleep";
+  if (WAKE_PHRASES.includes(said)) return "wake";
+  if (REPEAT_PHRASES.includes(said)) return "repeat";
+  if (READ_BACK_PHRASES.includes(said)) return "read-back";
+  if (SCRATCH_LAST_PHRASES.includes(said)) return "scratch-last";
+  if (HEARD_PHRASES.includes(said)) return "heard";
+  if (COMMAND_MODE_PHRASES.includes(said)) return "command-mode";
+  if (NORMAL_MODE_PHRASES.includes(said)) return "normal-mode";
+  return null;
+}
+
+const TELL_IT =
+  /^\s*(?:(?:ok(?:ay)?|so|um|uh)[\s,]+)?tell (?:it|the agent)\b[\s,:;.-]*(?:to\b\s*)?/i;
+
+/** Command-only mode: "tell it to rename the module" is the message "rename the module". */
+export function tellItMessage(text: string): string | null {
+  const match = TELL_IT.exec(text);
+  if (!match) return null;
+  const rest = text.slice(match[0].length).trim();
+  return rest.length > 0 ? rest : null;
+}

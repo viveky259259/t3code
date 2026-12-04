@@ -1,9 +1,10 @@
-// Section 5: a request is answered or refused first, then loop commands, then
-// a message. The driver routes inside the controller's routeTranscript hook and
-// dispatches the result in the same tick; the reducer re-checks safety anyway.
+// Section 5: the escape first (step 0, revision 5), then a request is answered
+// or refused, then loop commands, then command-only mode, then a message. The
+// driver routes inside the controller's routeTranscript hook and dispatches the
+// result in the same tick; the reducer re-checks safety anyway.
 
-import { heldCommand, isStopListening } from "./commands.ts";
-import { isAdvance, matchApproval, matchQuestion } from "./requests.ts";
+import { heldCommand, loopCommand, tellItMessage } from "./commands.ts";
+import { isAdvance, isInspection, matchApproval, matchQuestion, parseConfirm } from "./requests.ts";
 import { normalizedWords, phrase } from "./text.ts";
 import type { LoopState, OpenRequest, RouteResult, VoiceProfile } from "./types.ts";
 
@@ -34,12 +35,31 @@ export function spokenSwitch(text: string, profiles: readonly VoiceProfile[]): V
 
 export function route(
   text: string,
-  state: Pick<LoopState, "requests" | "held">,
+  state: Pick<LoopState, "requests" | "held"> & Partial<Pick<LoopState, "listenMode">>,
   profiles: readonly VoiceProfile[] = [],
 ): RouteResult {
+  const command = loopCommand(text);
+  // Step 0: asleep, only "wake up" counts; awake, the escape works even over a request.
+  if (state.listenMode === "asleep") {
+    return { kind: "consumed", action: { kind: command === "wake" ? "wake" : "ignored" } };
+  }
+  if (command === "stop") return { kind: "consumed", action: { kind: "stop" } };
+  if (command === "sleep") return { kind: "consumed", action: { kind: "sleep" } };
+
   const request = firstRequest(state.requests);
   if (request) {
+    // Inspection keeps a pending grant and is not a miss (revision 5).
+    if (isInspection(text))
+      return { kind: "consumed", action: { kind: "inspect", requestId: request.id } };
+    if (command === "heard") return { kind: "consumed", action: { kind: "heard" } };
     if (request.kind === "approval") {
+      // T31: "confirm" with a check code; the reducer compares it.
+      const confirm = request.pendingGrant ? parseConfirm(text) : null;
+      if (confirm?.code)
+        return {
+          kind: "consumed",
+          action: { kind: "confirm", requestId: request.id, code: confirm.code },
+        };
       const match = matchApproval(text, request.choices);
       if (match?.kind === "refuse") {
         return {
@@ -77,12 +97,34 @@ export function route(
     };
   }
 
-  const command = heldCommand(text);
-  if (command && state.held) return { kind: "consumed", action: { kind: command } };
-  // I5: "Send" does nothing when nothing is held (see OPEN-ISSUES.md, item 1).
-  if (command === "send") return { kind: "consumed", action: { kind: "send" } };
-  if (isStopListening(text)) return { kind: "consumed", action: { kind: "stop" } };
+  const held = heldCommand(text);
+  if (held && state.held) return { kind: "consumed", action: { kind: held } };
+  // I5: "Send" does nothing when nothing is held (revision 4, item 1).
+  if (held === "send") return { kind: "consumed", action: { kind: "send" } };
+  switch (command) {
+    case "repeat":
+    case "read-back":
+    case "scratch-last":
+    case "heard":
+      return { kind: "consumed", action: { kind: command } };
+    case "command-mode":
+      return { kind: "consumed", action: { kind: "listen-mode", mode: "command" } };
+    case "normal-mode":
+      return { kind: "consumed", action: { kind: "listen-mode", mode: "normal" } };
+    case "wake":
+      // Already awake: nothing to do, and not a message.
+      return { kind: "consumed", action: { kind: "ignored" } };
+    case null:
+      break;
+  }
   const profile = spokenSwitch(text, profiles);
   if (profile) return { kind: "consumed", action: { kind: "switch", profile } };
+  // Step 3: command-only mode takes a message only after "tell it".
+  if (state.listenMode === "command") {
+    const message = tellItMessage(text);
+    return message === null
+      ? { kind: "consumed", action: { kind: "command-only" } }
+      : { kind: "message", text: message };
+  }
   return { kind: "message" };
 }

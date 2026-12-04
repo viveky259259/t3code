@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 
 import { toastManager } from "../components/ui/toast";
 import { m } from "../i18n/messages";
+import { createEarconPlayer } from "./earcons";
 import { createHandsFreeRecorder, type HandsFreeRecorder } from "./handsFreeRecorder";
 import type { VoiceInputSession, VoiceInputTarget } from "./voiceInputSession";
 
@@ -32,6 +33,9 @@ type HandsFreeInput = {
 
 // Spoken answers need text-to-speech, which comes later; until then prompts show as toasts.
 const PROFILE = { ...LOCAL_PROFILE, tts: null };
+
+// One set of speakers, so one earcon player for every composer.
+const earcons = createEarconPlayer();
 
 function inputBox() {
   let current: HandsFreeInput | null = null;
@@ -63,7 +67,8 @@ function createHandsFreeDriver(
       speech: {
         speak: () => Promise.reject(new Error("text-to-speech is not available")),
         stop: () => undefined,
-        unlock: () => undefined,
+        unlock: () => earcons.unlock(),
+        earcon: (kind) => earcons.play(kind),
       },
       ui: {
         toast: (title) => toastManager.add({ type: "info", title }),

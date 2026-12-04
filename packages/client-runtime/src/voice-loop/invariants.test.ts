@@ -50,6 +50,18 @@ const UTTERANCES = [
   "one and three",
   "done",
   "what does it run?",
+  "details",
+  "say again",
+  "read it back",
+  "scratch that last bit",
+  "what did you hear",
+  "go to sleep",
+  "wake up",
+  "command mode",
+  "dictation mode",
+  "tell it to fix the test",
+  "confirm 47",
+  "approve for this session",
   "fix the test",
   "use OpenAI voice",
   "always allow",
@@ -97,9 +109,9 @@ function naturalEvent(r: () => number, s: LoopState, now: number): LoopEvent | n
       return r() < 0.85 ? { type: "speechEnded", ...tag } : { type: "speechTooShort", ...tag };
     case "finishing": {
       const result = route(pick(UTTERANCES), s, PROFILES);
-      if (result.kind === "consumed") return { type: "routed", result, ...tag };
+      if (result.kind === "consumed") return { type: "routed", result, heard: "words", ...tag };
       const start = s.held && r() < 0.6 ? s.held.start + s.held.text.length : Math.floor(r() * 40);
-      return { type: "committed", start, text: " words", ...tag };
+      return { type: "committed", start, text: " words", heard: "words", ...tag };
     }
     case "sending":
       return { type: "submitted" };
@@ -265,6 +277,7 @@ function checkStep(p: LoopState, e: LoopEvent, s: LoopState, fx: Effect[], ctx: 
   }
   void micAtStart;
 
+  const manualBeforeStep = ctx.manualArmed;
   // I1: no automatic send while a request is open; a voice send needs a held message.
   if (fx.some((f) => f.type === "submitDraft")) {
     const manual = ctx.manualArmed;
@@ -281,6 +294,12 @@ function checkStep(p: LoopState, e: LoopEvent, s: LoopState, fx: Effect[], ctx: 
         `I2 ${where()}`,
       );
       NodeAssert.equal(p.requests.get(f.requestId)?.pendingGrant, f.decision, `I2 ${where()}`);
+      // Revision 5: a high-risk grant also needs its check code.
+      const code = p.requests.get(f.requestId)?.checkCode ?? null;
+      if (code !== null && e.type === "routed" && e.result.kind === "consumed") {
+        const action = e.result.action;
+        NodeAssert.equal(action.kind === "confirm" && action.code, code, `I2 code ${where()}`);
+      }
     }
   }
   // ...and any other utterance drops every pending grant.
@@ -297,8 +316,31 @@ function checkStep(p: LoopState, e: LoopEvent, s: LoopState, fx: Effect[], ctx: 
       (e.result.action.kind === "grant-pending" || e.result.action.kind === "confirm")
         ? e.result.action.requestId
         : null;
+    // Revision 5: an inspection keeps the pending grant; nothing else does.
+    const inspection =
+      e.type === "routed" &&
+      e.result.kind === "consumed" &&
+      (e.result.action.kind === "inspect" || e.result.action.kind === "heard") &&
+      p.requests.size > 0;
     for (const [id, request] of s.requests) {
-      if (id !== keep) NodeAssert.equal(request.pendingGrant, null, `I2 grant kept ${where()}`);
+      if (id !== keep && !inspection)
+        NodeAssert.equal(request.pendingGrant, null, `I2 grant kept ${where()}`);
+    }
+  }
+  // I14: asleep, nothing acts (a Send click still sends).
+  if (p.listenMode === "asleep" && s.listenMode === "asleep") {
+    for (const f of fx) {
+      NodeAssert.ok(
+        ![
+          "respondApproval",
+          "selectOption",
+          "advanceQuestion",
+          "removeDraftSpan",
+          "speak",
+        ].includes(f.type),
+        `I14 ${f.type} ${where()}`,
+      );
+      if (f.type === "submitDraft") NodeAssert.ok(manualBeforeStep, `I14 send ${where()}`);
     }
   }
   // I4: half duplex, against the shadow mic.
@@ -307,6 +349,10 @@ function checkStep(p: LoopState, e: LoopEvent, s: LoopState, fx: Effect[], ctx: 
     NodeAssert.ok(!fx.some((f) => RECORDER_EFFECTS.has(f.type)), `I4 ${where()}`);
   }
   for (const f of fx) if (f.type === "speak") NodeAssert.equal(s.mode, "playing", `I4 ${where()}`);
+  // Revision 5: no earcon over our own speech.
+  for (const f of fx)
+    if (f.type === "earcon")
+      NodeAssert.ok(s.mode !== "playing" && s.mode !== "echo-tail", `I4 earcon ${where()}`);
   if (p.mode === "echo-tail" && s.mode !== "echo-tail" && e.type === "tick") {
     NodeAssert.ok(p.echoUntil !== null && now >= p.echoUntil, `I4 echo tail cut short ${where()}`);
   }

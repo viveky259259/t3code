@@ -67,7 +67,7 @@ describe("driver", () => {
       list: [approval("a", { summary: "Run npm test" })],
     });
     await flush();
-    NodeAssert.equal(world.spoken.at(-1)?.text, "Run npm test. Say approve or decline.");
+    NodeAssert.equal(world.spoken.at(-1)?.text, "Run npm test? Say approve or decline.");
     NodeAssert.equal(world.recorder.mic, "idle", "the prompt plays with the mic off");
     await world.endClip();
     await world.quiet(400);
@@ -425,5 +425,41 @@ describe("driver against T3's sharp edges (agy driver review)", () => {
     reject();
     await flush();
     NodeAssert.ok(!world.toasts.includes("Couldn't send the message."));
+  });
+
+  it("revision 5: earcons reach the port, and command mode drafts only 'tell it' messages", async () => {
+    const world = new FakeWorld();
+    const driver = await start(world);
+    NodeAssert.ok(world.earcons.includes("listening"));
+    await world.say("command mode");
+    await world.endClip();
+    await world.quiet(600);
+    NodeAssert.equal(driver.getState().listenMode, "command");
+    await world.say("rename the module");
+    await world.endClip();
+    await world.quiet(600);
+    NodeAssert.equal(world.draftOf(OWNER), "");
+    NodeAssert.ok(world.earcons.includes("refused"));
+    await world.say("tell it to rename the module");
+    NodeAssert.equal(world.draftOf(OWNER), "rename the module");
+    NodeAssert.ok(world.earcons.includes("heard"));
+    driver.dispose();
+    clean(world);
+  });
+
+  it("revision 5: 'what did you hear?' says the raw transcript", async () => {
+    const world = new FakeWorld();
+    const driver = await start(world);
+    driver.dispatch({ type: "requestsChanged", list: [approval("a")] });
+    await flush();
+    await world.endClip();
+    await world.quiet(600);
+    await world.say("approve the migration later");
+    await world.endClip();
+    await world.quiet(600);
+    await world.say("what did you hear");
+    NodeAssert.equal(world.spoken.at(-1)?.text, "I heard: approve the migration later");
+    driver.dispose();
+    clean(world);
   });
 });

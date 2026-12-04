@@ -124,11 +124,14 @@ export type VoiceInputControllerDependencies = {
       ) => Promise<string> | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
-  /** Runs on the raw transcript before cleanup; "consumed" skips cleanup and commit. */
+  /**
+   * Runs on the raw transcript before cleanup; "consumed" skips cleanup and commit, and
+   * `{ message }` commits that text instead (hands-free command mode strips "tell it").
+   */
   readonly routeTranscript?: (
     transcript: string,
     draft: VoiceDraftSnapshot,
-  ) => "consumed" | "message";
+  ) => "consumed" | "message" | { readonly message: string };
   readonly readDraft: () => VoiceDraftSnapshot | null;
   /** Returns false when the draft refused the text, so `onCommitted` doesn't report it. */
   readonly commitDraft: (
@@ -668,13 +671,15 @@ export class VoiceInputController {
         return;
       }
       if (!this.isCurrent(operationToken)) return;
-      if (
-        transcript.trim().length > 0 &&
-        this.dependencies.routeTranscript?.(transcript, capturedDraft) === "consumed"
-      ) {
+      const routed =
+        transcript.trim().length > 0
+          ? this.dependencies.routeTranscript?.(transcript, capturedDraft)
+          : undefined;
+      if (routed === "consumed") {
         this.setState(IDLE_STATE);
         return;
       }
+      if (typeof routed === "object") transcript = routed.message;
 
       const postProcessingAbortController = new AbortController();
       const cleanup =

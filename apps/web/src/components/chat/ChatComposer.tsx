@@ -3954,6 +3954,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       <ComposerHandsFreeButton
                         on={handsFree.on}
                         mode={handsFree.view.mode}
+                        listenMode={handsFree.view.listenMode}
                         countdownSeconds={handsFree.view.countdownSeconds}
                         disabled={handsFreeBlocked}
                         onToggle={handsFree.toggle}

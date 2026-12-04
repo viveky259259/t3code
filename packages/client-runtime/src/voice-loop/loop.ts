@@ -1,20 +1,27 @@
-// The hands-free loop reducer (section 3, rows T1–T25, S1–S6; section 14.3,
-// rows P1–P7). Pure: step(state, event, now) → { state, effects }. No timers
+// The hands-free loop reducer (section 3, rows T1–T31, S1–S6; section 14.3,
+// rows P1–P7; revision 5 adds T26–T31, earcons and the listen modes). Pure: step(state, event, now) → { state, effects }. No timers
 // and no I/O; the web driver turns effects into calls and feeds events back.
 
 import {
+  codeNeededPrompt,
+  commandOnlyPrompt,
   confirmPrompt,
   consentToast,
+  detailPrompt,
   FATAL_ERROR_CODES,
+  heardPrompt,
+  listenModePrompt,
   refusalPrompt,
   requestPrompt,
   switchedToast,
   toastText,
   turnEndedSpeech,
   voiceErrorToast,
+  wrongCodePrompt,
 } from "./prompts.ts";
 import type {
   After,
+  EarconKind,
   Effect,
   LoopConfig,
   LoopEvent,
@@ -51,6 +58,23 @@ const ACTIVE_MODES: readonly LoopMode[] = [
  */
 const RUNNING_MODES: readonly LoopMode[] = ["listening"];
 const EDITOR_FROZEN_MODES: readonly LoopMode[] = ["arming", "hearing", "finishing"];
+/** T29: the third miss in a row sends you to the screen. */
+const MISS_LIMIT = 3;
+/** T30: the countdown beeps for its last seconds. */
+const COUNTDOWN_BEEP_SECONDS = 3;
+
+/**
+ * T31: a two-digit check code, digits 1–9, so "oh" and "zero" never matter.
+ * Derived from the request and the time, so the reducer stays pure.
+ */
+export function checkCodeFor(requestId: string, now: number): string {
+  let hash = 2166136261;
+  for (const char of `${requestId}:${now}`) {
+    hash ^= char.charCodeAt(0);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return `${1 + (hash % 9)}${1 + (Math.floor(hash / 9) % 9)}`;
+}
 
 export function initialState(profile: VoiceProfile = LOCAL_PROFILE, now = 0): LoopState {
   return {
@@ -67,6 +91,11 @@ export function initialState(profile: VoiceProfile = LOCAL_PROFILE, now = 0): Lo
     lastActivityAt: now,
     profile,
     pendingProfile: null,
+    listenMode: "normal",
+    lastSpoken: null,
+    lastHeard: null,
+    pauseAfterSpeech: false,
+    countdownBeep: null,
     recorder: "idle",
     rec: 0,
     releaseSeq: 0,
@@ -98,7 +127,12 @@ export function seedRequests(
   const next = new Map<string, OpenRequest>();
   for (const info of list) {
     const before = previous?.get(info.id);
-    next.set(info.id, { ...info, pendingGrant: before?.pendingGrant ?? null } as OpenRequest);
+    next.set(info.id, {
+      ...info,
+      pendingGrant: before?.pendingGrant ?? null,
+      checkCode: before?.checkCode ?? null,
+      misses: before?.misses ?? 0,
+    } as OpenRequest);
   }
   return next;
 }
@@ -124,6 +158,8 @@ export function view(state: LoopState, now: number) {
     held: state.held !== null,
     countdownSeconds: deadline === null ? null : Math.max(0, Math.ceil((deadline - now) / 1000)),
     requestsOpen: state.requests.size,
+    // I9: the pill says when the loop is asleep or in command mode.
+    listenMode: state.listenMode,
   };
 }
 
@@ -141,6 +177,14 @@ class Step {
 
   emit(effect: Effect) {
     this.fx.push(effect);
+  }
+
+  /** Revision 5: a short tone; never over our own speech (I4), and asleep only sleep/wake. */
+  earcon(kind: EarconKind) {
+    if (!this.c.earcons) return;
+    if (this.s.mode === "playing" || this.s.mode === "echo-tail") return;
+    if (this.s.listenMode === "asleep" && kind !== "sleep" && kind !== "wake") return;
+    this.emit({ type: "earcon", kind });
   }
 
   granted(profile: VoiceProfile): boolean {
@@ -189,8 +233,12 @@ class Step {
     this.s.sendReason = null;
     this.s.startOnRelease = false;
     this.s.editedDuringUtterance = false;
+    this.s.pauseAfterSpeech = false;
     this.settlePendingProfile();
-    if (to === "off") this.s.session = null;
+    if (to === "off") {
+      this.s.session = null;
+      this.s.listenMode = "normal";
+    }
     if (this.s.recorder === "releasing") this.awaitReleased();
     this.s.mode = to;
   }
@@ -217,6 +265,9 @@ class Step {
 
   enqueue(text: string | null, priority: SpeakPriority, requestId?: string) {
     if (!text) return;
+    // I14: asleep, nothing is said.
+    if (this.s.listenMode === "asleep") return;
+    this.s.lastSpoken = text;
     if (!this.s.profile.tts) {
       // A profile that doesn't speak shows the text instead.
       this.emit({ type: "toast", message: text });
@@ -277,6 +328,11 @@ class Step {
       this.play();
       return;
     }
+    // T29: everything is said; the third miss pauses here.
+    if (this.s.pauseAfterSpeech) {
+      this.stopAll("paused");
+      return;
+    }
     this.s.mode = "listening";
     this.s.speech = null;
     this.startRecorder();
@@ -323,10 +379,14 @@ class Step {
     // held.deadline: frozen while a request is open or in the frozen modes;
     // reset to now + delay when it comes back, never resumed part-way.
     if (s.held) {
-      const frozen = s.requests.size > 0 || !RUNNING_MODES.includes(s.mode);
+      // I14: asleep, the countdown is frozen too.
+      const frozen =
+        s.requests.size > 0 || !RUNNING_MODES.includes(s.mode) || s.listenMode === "asleep";
       if (frozen) s.held = { ...s.held, deadline: null };
-      else if (s.held.deadline === null)
+      else if (s.held.deadline === null) {
         s.held = { ...s.held, deadline: this.now + this.c.sendDelayMs };
+        s.countdownBeep = null;
+      }
     }
     const frozenEditor = EDITOR_FROZEN_MODES.includes(s.mode);
     if (frozenEditor !== s.editorFrozen) {
@@ -434,6 +494,7 @@ export function step(
       if (!t.current(event)) break;
       if (s.mode === "arming" && event.phase === "recording" && s.recorder === "active") {
         s.mode = "listening"; // T2
+        t.earcon("listening");
         break;
       }
       // Ended with nothing routed or committed (empty, or the draft refused it): listen again.
@@ -518,6 +579,7 @@ export function step(
       if (!t.current(event) || s.mode !== "hearing") break;
       s.mode = "finishing"; // T5
       t.stopRecording();
+      t.earcon("heard");
       break;
     }
 
@@ -537,6 +599,7 @@ export function step(
       } else if (s.mode === "hearing") {
         s.mode = "finishing"; // T22
         t.stopRecording();
+        t.earcon("heard");
       }
       break;
     }
@@ -544,7 +607,11 @@ export function step(
     case "routed": {
       if (!t.current(event) || s.mode !== "finishing" || event.result.kind !== "consumed") break;
       s.consecutiveErrors = 0;
-      const after = doAction(t, event.result.action); // T7
+      const action = event.result.action;
+      // "What did you hear?" reports the utterance before it; asleep, nothing is kept.
+      if (event.heard !== undefined && action.kind !== "heard" && action.kind !== "ignored")
+        s.lastHeard = event.heard;
+      const after = doAction(t, action); // T7
       // I5: typed into while this utterance was heard: typing wins, hands-free pauses.
       t.settle(s.editedDuringUtterance ? "pause" : after);
       break;
@@ -554,6 +621,12 @@ export function step(
       if (!t.current(event) || s.mode !== "finishing") break;
       // T8
       s.consecutiveErrors = 0;
+      if (s.listenMode === "asleep") {
+        // I14: routing consumes everything while asleep, so this can't be a message; never hold it.
+        t.settle("listen");
+        break;
+      }
+      if (event.heard !== undefined) s.lastHeard = event.heard;
       t.clearPendingGrants();
       if (s.editedDuringUtterance) {
         // I5: the draft was typed into meanwhile; nothing is held or sent.
@@ -564,12 +637,22 @@ export function step(
       }
       const held = s.held;
       if (held && event.start === held.start + held.text.length) {
-        s.held = { ...held, text: held.text + event.text };
+        s.held = {
+          ...held,
+          text: held.text + event.text,
+          parts: [...held.parts, event.text.length],
+        };
       } else {
-        s.held = { start: event.start, text: event.text, deadline: null };
+        s.held = {
+          start: event.start,
+          text: event.text,
+          deadline: null,
+          parts: [event.text.length],
+        };
       }
       const sendNow = config.sendDelayMs === 0 && s.requests.size === 0;
       if (sendNow) s.sendReason = "held";
+      else if (s.requests.size === 0) t.earcon("holding");
       t.settle(sendNow ? "send" : "listen");
       break;
     }
@@ -605,7 +688,9 @@ export function step(
       );
       if (isActive(s.mode)) {
         for (const info of event.list) {
-          if (!before.has(info.id)) t.enqueue(requestPrompt(info, t.c.resolve), "request", info.id);
+          if (before.has(info.id)) continue;
+          t.enqueue(requestPrompt(info, t.c.resolve), "request", info.id);
+          t.earcon("needs-you");
         }
       }
       break;
@@ -675,6 +760,15 @@ export function step(
         // T17
         s.echoUntil = null;
         t.resumeListening();
+      }
+      // T30: the last seconds of a running countdown beep once each.
+      const deadline = s.mode === "listening" ? (s.held?.deadline ?? null) : null;
+      if (deadline !== null && s.requests.size === 0) {
+        const left = Math.ceil((deadline - now) / 1000);
+        if (left >= 1 && left <= COUNTDOWN_BEEP_SECONDS && left !== s.countdownBeep) {
+          s.countdownBeep = left;
+          t.earcon("countdown");
+        }
       }
       break;
     }
@@ -761,8 +855,9 @@ function doAction(t: Step, action: RouteAction): After {
   const s = t.s;
   const keepGrantFor =
     action.kind === "confirm" || action.kind === "grant-pending" ? action.requestId : undefined;
-  // I2: a pending grant is dropped by any other utterance.
-  t.clearPendingGrants(keepGrantFor);
+  // I2: a pending grant is dropped by any other utterance, except an inspection (revision 5).
+  const inspection = action.kind === "inspect" || (action.kind === "heard" && s.requests.size > 0);
+  if (!inspection) t.clearPendingGrants(keepGrantFor);
   switch (action.kind) {
     case "answer": {
       const request = s.requests.get(action.requestId);
@@ -788,17 +883,38 @@ function doAction(t: Step, action: RouteAction): After {
         request?.kind === "approval" &&
         request.choices.some((c) => c.decision === action.decision)
       ) {
-        s.requests.set(request.id, { ...request, pendingGrant: action.decision });
-        t.enqueue(confirmPrompt(action.label, t.c.resolve), "request", request.id);
+        // T31: "always", session grants and high-risk requests need a check code.
+        const highRisk = action.decision !== "accept" || request.risk === "high";
+        const checkCode = highRisk ? checkCodeFor(request.id, t.now) : null;
+        s.requests.set(request.id, {
+          ...request,
+          pendingGrant: action.decision,
+          checkCode,
+          misses: 0,
+        });
+        t.enqueue(confirmPrompt(action.label, t.c.resolve, checkCode), "request", request.id);
       }
       return "listen";
     }
     case "confirm": {
       const request = s.requests.get(action.requestId);
       if (request?.kind === "approval" && request.pendingGrant && isGrant(request.pendingGrant)) {
+        const code = request.checkCode;
+        if (code !== null && action.code !== code) {
+          if (action.code === undefined) {
+            // Bare "confirm": ask for the code; the grant waits.
+            t.enqueue(codeNeededPrompt(code, t.c.resolve), "request", request.id);
+          } else {
+            // A wrong code drops the grant (stricter than I2).
+            s.requests.set(request.id, { ...request, pendingGrant: null, checkCode: null });
+            t.enqueue(wrongCodePrompt(t.c.resolve), "request", request.id);
+            t.earcon("refused");
+          }
+          return "listen";
+        }
         t.emit({ type: "respondApproval", requestId: request.id, decision: request.pendingGrant });
         t.emit({ type: "toast", message: toastText("approved", t.c.resolve) });
-        s.requests.set(request.id, { ...request, pendingGrant: null });
+        s.requests.set(request.id, { ...request, pendingGrant: null, checkCode: null });
       } else if (request) {
         t.enqueue(refusalPrompt("nothing-to-confirm", t.c.resolve), "request", request.id);
       }
@@ -822,10 +938,82 @@ function doAction(t: Step, action: RouteAction): After {
       return "listen";
     }
     case "refused": {
-      if (s.requests.has(action.requestId))
-        t.enqueue(refusalPrompt(action.hint, t.c.resolve), "request", action.requestId);
+      const request = s.requests.get(action.requestId);
+      if (!request) return "listen";
+      t.earcon("refused");
+      if (action.hint === "nothing-to-confirm") {
+        t.enqueue(refusalPrompt(action.hint, t.c.resolve), "request", request.id);
+        return "listen";
+      }
+      // T29: the hint escalates; the third miss sends you to the screen and pauses.
+      const misses = request.misses + 1;
+      t.enqueue(refusalPrompt(action.hint, t.c.resolve, misses), "request", request.id);
+      if (misses >= MISS_LIMIT) {
+        s.requests.set(request.id, { ...request, misses: 0 });
+        s.pauseAfterSpeech = true;
+      } else {
+        s.requests.set(request.id, { ...request, misses });
+      }
       return "listen";
     }
+    case "inspect": {
+      const request = s.requests.get(action.requestId);
+      if (request) t.enqueue(detailPrompt(request, t.c.resolve), "request", request.id);
+      return "listen";
+    }
+    case "heard":
+      t.enqueue(heardPrompt(s.lastHeard, t.c.resolve), "status");
+      return "listen";
+    case "repeat":
+      if (s.lastSpoken) t.enqueue(s.lastSpoken, "status");
+      else t.emit({ type: "toast", message: toastText("nothing-to-repeat", t.c.resolve) });
+      return "listen";
+    case "read-back":
+      if (s.held) t.enqueue(s.held.text.trim(), "status");
+      else t.emit({ type: "toast", message: toastText("nothing-held", t.c.resolve) });
+      return "listen";
+    case "scratch-last": {
+      const held = s.held;
+      if (!held) {
+        t.emit({ type: "toast", message: toastText("nothing-held", t.c.resolve) });
+        return "listen";
+      }
+      const last = held.parts.at(-1) ?? held.text.length;
+      if (held.parts.length <= 1 || last >= held.text.length) {
+        t.emit({ type: "removeDraftSpan", start: held.start, text: held.text });
+        s.held = null;
+        return "listen";
+      }
+      const keep = held.text.length - last;
+      t.emit({ type: "removeDraftSpan", start: held.start + keep, text: held.text.slice(keep) });
+      s.held = { ...held, text: held.text.slice(0, keep), parts: held.parts.slice(0, -1) };
+      return "listen";
+    }
+    case "sleep":
+      // T26: grants were dropped above; nothing more is said until "wake up" (I14).
+      s.speakQueue = [];
+      s.pauseAfterSpeech = false;
+      s.listenMode = "asleep";
+      t.earcon("sleep");
+      t.emit({ type: "toast", message: toastText("asleep", t.c.resolve) });
+      return "listen";
+    case "wake":
+      // T27: awake again; every open request is announced.
+      s.listenMode = "normal";
+      t.earcon("wake");
+      for (const request of s.requests.values())
+        t.enqueue(requestPrompt(request, t.c.resolve), "request", request.id);
+      return "listen";
+    case "ignored":
+      return "listen"; // T28
+    case "listen-mode":
+      s.listenMode = action.mode;
+      t.enqueue(listenModePrompt(action.mode, t.c.resolve), "status");
+      return "listen";
+    case "command-only":
+      t.earcon("refused");
+      t.enqueue(commandOnlyPrompt(t.c.resolve), "status");
+      return "listen";
     case "send": {
       // I1 and I5: a voice send needs a held message and no open request.
       if (s.held && s.requests.size === 0) {
@@ -878,6 +1066,7 @@ function onSettled(t: Step) {
         s.mode = "sending";
         s.held = null;
         t.emit({ type: "submitDraft" });
+        t.earcon("sent");
       } else {
         t.resumeListening(); // S3: nothing sent
       }
@@ -895,7 +1084,11 @@ function onSettled(t: Step) {
       t.settlePendingProfile();
       s.sendReason = null;
       s.startOnRelease = false;
-      if (after === "off") s.session = null;
+      s.pauseAfterSpeech = false;
+      if (after === "off") {
+        s.session = null;
+        s.listenMode = "normal";
+      }
       s.speakQueue = [];
       s.mode = after === "pause" ? "paused" : "off";
       return;

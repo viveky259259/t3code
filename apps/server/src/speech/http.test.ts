@@ -10,6 +10,7 @@ import {
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   CloudSpeechError,
+  SpeechOutputError,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   SPEECH_MAX_OPTIONS_BYTES,
   DEFAULT_SERVER_SETTINGS,
@@ -29,6 +30,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import type * as NetAddress from "effect/net/NetAddress";
 import * as SpeechService from "./SpeechService.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
+import * as SpeechOutput from "./SpeechOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -50,6 +52,7 @@ const principal = (...scopes: AuthEnvironmentScope[]) =>
 
 const dependencies = Layer.mergeAll(
   Layer.mock(CloudSpeech.CloudSpeech)({}),
+  Layer.mock(SpeechOutput.SpeechOutput)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ServerSettings.ServerSettingsService)({
     getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
@@ -376,4 +379,69 @@ effectIt.effect.each([
         reason,
       });
     }),
+);
+
+effectIt.effect("speaks through the voice route and keeps speech errors typed", () =>
+  Effect.gen(function* () {
+    const wav = Uint8Array.from([82, 73, 70, 70, 1, 2, 3, 4]);
+    const speak = vi.fn((text: string) =>
+      text === "fail"
+        ? Effect.fail(new SpeechOutputError({ reason: "missing-voice" }))
+        : Effect.succeed(wav),
+    );
+    const routes = (...scopes: AuthEnvironmentScope[]) =>
+      HttpRouter.toWebHandler(
+        HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
+          Layer.provide(speechHttpApiLayer),
+          Layer.provide(principal(...scopes)),
+          Layer.provide(Layer.mock(SpeechService.SpeechService)({})),
+          Layer.provide(
+            Layer.mergeAll(
+              dependencies,
+              Layer.mock(SpeechOutput.SpeechOutput)({
+                speak,
+                models: Effect.succeed({ models: [], ready: false, localSupported: true }),
+              }),
+            ),
+          ),
+          Layer.provide(HttpServer.layerServices),
+          Layer.provide(NodeServices.layer),
+        ),
+        { disableLogger: true },
+      );
+    const allowed = routes(AuthOrchestrationOperateScope);
+    const denied = routes();
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => Promise.all([allowed.dispose(), denied.dispose()])),
+    );
+    const context = yield* Layer.build(NodeServices.layer);
+    const post = (handler: typeof allowed.handler, text: string) =>
+      Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/speak", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text }),
+          }),
+          context,
+        ),
+      );
+    const spoken = yield* post(allowed.handler, "Tests pass.");
+    expect(spoken.status).toBe(200);
+    expect(spoken.headers.get("content-type")).toBe("audio/wav");
+    expect([...new Uint8Array(yield* Effect.promise(() => spoken.arrayBuffer()))]).toEqual([
+      ...wav,
+    ]);
+    expect(speak).toHaveBeenLastCalledWith("Tests pass.");
+    const failed = yield* post(allowed.handler, "fail");
+    expect(failed.status).toBe(422);
+    expect(yield* Effect.promise(() => failed.json())).toEqual({
+      _tag: "SpeechOutputError",
+      reason: "missing-voice",
+    });
+    // Whoever may not dictate here may not hear answers either.
+    expect((yield* post(denied.handler, "secret")).status).toBe(403);
+    expect(speak).toHaveBeenCalledTimes(2);
+    expect((yield* post(allowed.handler, "")).status).toBe(400);
+  }).pipe(Effect.scoped),
 );

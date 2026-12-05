@@ -1,4 +1,8 @@
-import { VoiceTranscriptionDestination } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  SpeechOutputCloudProvider,
+  VoiceTranscriptionDestination,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 import { randomUUID } from "../lib/utils";
@@ -13,6 +17,7 @@ import {
 // Separate keys: a stale window saving ordinary preferences must not restore either grant.
 const AUDIO_KEY = "t3code:voice-audio-grant:v1";
 const CLEANUP_KEY = "t3code:voice-cleanup-grant:v1";
+const SPEECH_OUTPUT_KEY = "t3code:voice-speech-output-grant:v1";
 const Grant = Schema.Struct({ id: Schema.String, destination: VoiceTranscriptionDestination });
 const AudioGrant = Schema.NullOr(Grant);
 const sameGrant = Schema.toEquivalence(AudioGrant);
@@ -118,4 +123,32 @@ export function readCleanupGrant() {
 }
 export function chooseTranscriptCleanup(enabled: boolean) {
   writeLocalStorageValue(CLEANUP_KEY, enabled ? randomUUID() : null, null, CleanupGrant);
+}
+
+/**
+ * Consent to send answer text to a cloud voice (T3-VOICE-LOOP.md 14.4): one grant naming the
+ * environment that forwards it, the provider and, for a custom service, its base URL.
+ */
+const SpeechOutputGrant = Schema.NullOr(
+  Schema.Struct({
+    id: Schema.String,
+    environmentId: EnvironmentId,
+    provider: SpeechOutputCloudProvider,
+    baseUrl: Schema.String,
+  }),
+);
+export type SpeechOutputGrant = NonNullable<typeof SpeechOutputGrant.Type>;
+export function useSpeechOutputGrant() {
+  return useLocalStorage(SPEECH_OUTPUT_KEY, null, SpeechOutputGrant)[0];
+}
+export function readSpeechOutputGrant() {
+  return readLocalStorageValue(SPEECH_OUTPUT_KEY, null, SpeechOutputGrant);
+}
+export function chooseSpeechOutputGrant(grant: Omit<SpeechOutputGrant, "id"> | null) {
+  writeLocalStorageValue(
+    SPEECH_OUTPUT_KEY,
+    grant ? { id: randomUUID(), ...grant } : null,
+    null,
+    SpeechOutputGrant,
+  );
 }

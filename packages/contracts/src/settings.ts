@@ -61,6 +61,9 @@ import {
   SpeechCustomWords,
   SpeechLanguage,
   SpeechModelUnloadTimeout,
+  SpeechOutputRoute,
+  SpeechOutputSettings,
+  SpeechOutputSettingsPatch,
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
 
@@ -569,6 +572,8 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  // Device-local: headphones allow barge-in by voice; unknown devices count as speakers.
+  speechOutputRoute: SpeechOutputRoute.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechLanguage: SpeechLanguage.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechTranslateToEnglish: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   speechCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1362,6 +1367,10 @@ export const CloudSpeechCredentials = Schema.Struct({
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
 });
+/** Keys for speech output services that don't share a transcription key. */
+export const SpeechOutputCredentials = Schema.Struct({
+  custom: CloudSpeechCredential,
+});
 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
@@ -1403,6 +1412,11 @@ export const ServerSettings = Schema.Struct({
   ),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
+  ),
+  // Spoken output: which voice this environment speaks with (revision 6).
+  speechOutput: SpeechOutputSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  speechOutputCredentials: SpeechOutputCredentials.pipe(
+    Schema.withDecodingDefault(Effect.succeed({ custom: "" })),
   ),
   speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
@@ -1869,6 +1883,10 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
+  speechOutput: Schema.optionalKey(SpeechOutputSettingsPatch),
+  speechOutputCredentials: Schema.optionalKey(
+    Schema.Struct({ custom: Schema.optionalKey(SettingsSecretValue) }),
+  ),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
@@ -2121,6 +2139,7 @@ export const ClientSettingsPatch = Schema.Struct({
   voiceMicrophone: Schema.optionalKey(Schema.String),
   voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),
   voiceShortcutMode: Schema.optionalKey(VoiceShortcutMode),
+  speechOutputRoute: Schema.optionalKey(SpeechOutputRoute),
   speechLanguage: Schema.optionalKey(SpeechLanguage),
   speechTranslateToEnglish: Schema.optionalKey(Schema.Boolean),
   speechCustomWords: Schema.optionalKey(SpeechCustomWords),

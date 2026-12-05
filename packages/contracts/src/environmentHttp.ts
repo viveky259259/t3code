@@ -69,6 +69,10 @@ import {
   EnvironmentSpeechPostProcessingResult,
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
+  EnvironmentSpeakRequest,
+  EnvironmentVoiceModelRequest,
+  EnvironmentVoiceModels,
+  SpeechOutputError,
 } from "./speech.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -973,6 +977,65 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     })
       .middleware(EnvironmentVoiceBodyLimit)
       .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("voiceModels", "/api/voice/voices", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentVoiceModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("downloadVoiceModel", "/api/voice/voices/download", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentVoiceModelRequest,
+      success: EnvironmentVoiceModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelVoiceModelDownload", "/api/voice/voices/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentVoiceModelRequest,
+      success: EnvironmentVoiceModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("removeVoiceModel", "/api/voice/voices/remove", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentVoiceModelRequest,
+      success: EnvironmentVoiceModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("speechOutputKeys", "/api/voice/speech-output/keys", {
+      headers: OptionalBearerHeaders,
+      success: Schema.Struct({ openai: Schema.Boolean, custom: Schema.Boolean }),
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("setSpeechOutputKey", "/api/voice/speech-output/custom/key", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Struct({
+        key: Schema.NullOr(
+          Schema.Union([Schema.RedactedFromValue(CloudSpeechApiKey), SecretReference]),
+        ),
+      }),
+      success: HttpApiSchema.NoContent,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    // Returns 16-bit mono WAV in the voice's own sample rate.
+    HttpApiEndpoint.post("speak", "/api/voice/speak", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentSpeakRequest,
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array({ contentType: "audio/wav" })),
+      error: [...EnvironmentScopedOperationErrors, SpeechOutputError],
+    }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
     HttpApiEndpoint.post("postProcess", "/api/voice/post-process", {

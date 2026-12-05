@@ -11,6 +11,9 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "@ff-labs/",
   "transcribe-cpp",
   "@transcribe-cpp/",
+  // Spoken output: the addon loads its platform package and libraries from disk.
+  "sherpa-onnx-node",
+  "sherpa-onnx-",
   "koffi",
   "@koromix/",
   "@napi-rs/keyring",

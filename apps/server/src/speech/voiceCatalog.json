@@ -1,0 +1,482 @@
+{
+  "source": "k2-fsa/sherpa-onnx GitHub release tts-models (sha256 from the release asset digests)",
+  "engine": "sherpa-onnx-node@2.0.3",
+  "models": [
+    {
+      "id": "kokoro-int8-multi-lang-v1_0",
+      "name": "Kokoro",
+      "description": "Natural English and Chinese voices; fast on most computers.",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2",
+      "size": 132353410,
+      "sha256": "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
+      "directory": "kokoro-int8-multi-lang-v1_0",
+      "model": "model.int8.onnx",
+      "recommended": true,
+      "engine": "kokoro",
+      "languages": ["en", "zh"],
+      "license": "apache-2.0",
+      "defaultVoice": "af_heart",
+      "lexicons": {
+        "en-US": "lexicon-us-en.txt",
+        "en-GB": "lexicon-gb-en.txt",
+        "zh-CN": "lexicon-zh.txt"
+      },
+      "voices": [
+        {
+          "id": "af_alloy",
+          "sid": 0,
+          "name": "Alloy",
+          "language": "en-US"
+        },
+        {
+          "id": "af_aoede",
+          "sid": 1,
+          "name": "Aoede",
+          "language": "en-US"
+        },
+        {
+          "id": "af_bella",
+          "sid": 2,
+          "name": "Bella",
+          "language": "en-US"
+        },
+        {
+          "id": "af_heart",
+          "sid": 3,
+          "name": "Heart",
+          "language": "en-US"
+        },
+        {
+          "id": "af_jessica",
+          "sid": 4,
+          "name": "Jessica",
+          "language": "en-US"
+        },
+        {
+          "id": "af_kore",
+          "sid": 5,
+          "name": "Kore",
+          "language": "en-US"
+        },
+        {
+          "id": "af_nicole",
+          "sid": 6,
+          "name": "Nicole",
+          "language": "en-US"
+        },
+        {
+          "id": "af_nova",
+          "sid": 7,
+          "name": "Nova",
+          "language": "en-US"
+        },
+        {
+          "id": "af_river",
+          "sid": 8,
+          "name": "River",
+          "language": "en-US"
+        },
+        {
+          "id": "af_sarah",
+          "sid": 9,
+          "name": "Sarah",
+          "language": "en-US"
+        },
+        {
+          "id": "af_sky",
+          "sid": 10,
+          "name": "Sky",
+          "language": "en-US"
+        },
+        {
+          "id": "am_adam",
+          "sid": 11,
+          "name": "Adam",
+          "language": "en-US"
+        },
+        {
+          "id": "am_echo",
+          "sid": 12,
+          "name": "Echo",
+          "language": "en-US"
+        },
+        {
+          "id": "am_eric",
+          "sid": 13,
+          "name": "Eric",
+          "language": "en-US"
+        },
+        {
+          "id": "am_fenrir",
+          "sid": 14,
+          "name": "Fenrir",
+          "language": "en-US"
+        },
+        {
+          "id": "am_liam",
+          "sid": 15,
+          "name": "Liam",
+          "language": "en-US"
+        },
+        {
+          "id": "am_michael",
+          "sid": 16,
+          "name": "Michael",
+          "language": "en-US"
+        },
+        {
+          "id": "am_onyx",
+          "sid": 17,
+          "name": "Onyx",
+          "language": "en-US"
+        },
+        {
+          "id": "am_puck",
+          "sid": 18,
+          "name": "Puck",
+          "language": "en-US"
+        },
+        {
+          "id": "am_santa",
+          "sid": 19,
+          "name": "Santa",
+          "language": "en-US"
+        },
+        {
+          "id": "bf_alice",
+          "sid": 20,
+          "name": "Alice",
+          "language": "en-GB"
+        },
+        {
+          "id": "bf_emma",
+          "sid": 21,
+          "name": "Emma",
+          "language": "en-GB"
+        },
+        {
+          "id": "bf_isabella",
+          "sid": 22,
+          "name": "Isabella",
+          "language": "en-GB"
+        },
+        {
+          "id": "bf_lily",
+          "sid": 23,
+          "name": "Lily",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_daniel",
+          "sid": 24,
+          "name": "Daniel",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_fable",
+          "sid": 25,
+          "name": "Fable",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_george",
+          "sid": 26,
+          "name": "George",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_lewis",
+          "sid": 27,
+          "name": "Lewis",
+          "language": "en-GB"
+        },
+        {
+          "id": "zf_xiaobei",
+          "sid": 45,
+          "name": "Xiaobei",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zf_xiaoni",
+          "sid": 46,
+          "name": "Xiaoni",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zf_xiaoxiao",
+          "sid": 47,
+          "name": "Xiaoxiao",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zf_xiaoyi",
+          "sid": 48,
+          "name": "Xiaoyi",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunjian",
+          "sid": 49,
+          "name": "Yunjian",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunxi",
+          "sid": 50,
+          "name": "Yunxi",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunxia",
+          "sid": 51,
+          "name": "Yunxia",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunyang",
+          "sid": 52,
+          "name": "Yunyang",
+          "language": "zh-CN"
+        }
+      ]
+    },
+    {
+      "id": "kokoro-multi-lang-v1_0",
+      "name": "Kokoro (full precision)",
+      "description": "The same voices at full precision: a little clearer, slower, and a larger download.",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",
+      "size": 349886476,
+      "sha256": "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4",
+      "directory": "kokoro-multi-lang-v1_0",
+      "model": "model.onnx",
+      "recommended": false,
+      "engine": "kokoro",
+      "languages": ["en", "zh"],
+      "license": "apache-2.0",
+      "defaultVoice": "af_heart",
+      "lexicons": {
+        "en-US": "lexicon-us-en.txt",
+        "en-GB": "lexicon-gb-en.txt",
+        "zh-CN": "lexicon-zh.txt"
+      },
+      "voices": [
+        {
+          "id": "af_alloy",
+          "sid": 0,
+          "name": "Alloy",
+          "language": "en-US"
+        },
+        {
+          "id": "af_aoede",
+          "sid": 1,
+          "name": "Aoede",
+          "language": "en-US"
+        },
+        {
+          "id": "af_bella",
+          "sid": 2,
+          "name": "Bella",
+          "language": "en-US"
+        },
+        {
+          "id": "af_heart",
+          "sid": 3,
+          "name": "Heart",
+          "language": "en-US"
+        },
+        {
+          "id": "af_jessica",
+          "sid": 4,
+          "name": "Jessica",
+          "language": "en-US"
+        },
+        {
+          "id": "af_kore",
+          "sid": 5,
+          "name": "Kore",
+          "language": "en-US"
+        },
+        {
+          "id": "af_nicole",
+          "sid": 6,
+          "name": "Nicole",
+          "language": "en-US"
+        },
+        {
+          "id": "af_nova",
+          "sid": 7,
+          "name": "Nova",
+          "language": "en-US"
+        },
+        {
+          "id": "af_river",
+          "sid": 8,
+          "name": "River",
+          "language": "en-US"
+        },
+        {
+          "id": "af_sarah",
+          "sid": 9,
+          "name": "Sarah",
+          "language": "en-US"
+        },
+        {
+          "id": "af_sky",
+          "sid": 10,
+          "name": "Sky",
+          "language": "en-US"
+        },
+        {
+          "id": "am_adam",
+          "sid": 11,
+          "name": "Adam",
+          "language": "en-US"
+        },
+        {
+          "id": "am_echo",
+          "sid": 12,
+          "name": "Echo",
+          "language": "en-US"
+        },
+        {
+          "id": "am_eric",
+          "sid": 13,
+          "name": "Eric",
+          "language": "en-US"
+        },
+        {
+          "id": "am_fenrir",
+          "sid": 14,
+          "name": "Fenrir",
+          "language": "en-US"
+        },
+        {
+          "id": "am_liam",
+          "sid": 15,
+          "name": "Liam",
+          "language": "en-US"
+        },
+        {
+          "id": "am_michael",
+          "sid": 16,
+          "name": "Michael",
+          "language": "en-US"
+        },
+        {
+          "id": "am_onyx",
+          "sid": 17,
+          "name": "Onyx",
+          "language": "en-US"
+        },
+        {
+          "id": "am_puck",
+          "sid": 18,
+          "name": "Puck",
+          "language": "en-US"
+        },
+        {
+          "id": "am_santa",
+          "sid": 19,
+          "name": "Santa",
+          "language": "en-US"
+        },
+        {
+          "id": "bf_alice",
+          "sid": 20,
+          "name": "Alice",
+          "language": "en-GB"
+        },
+        {
+          "id": "bf_emma",
+          "sid": 21,
+          "name": "Emma",
+          "language": "en-GB"
+        },
+        {
+          "id": "bf_isabella",
+          "sid": 22,
+          "name": "Isabella",
+          "language": "en-GB"
+        },
+        {
+          "id": "bf_lily",
+          "sid": 23,
+          "name": "Lily",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_daniel",
+          "sid": 24,
+          "name": "Daniel",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_fable",
+          "sid": 25,
+          "name": "Fable",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_george",
+          "sid": 26,
+          "name": "George",
+          "language": "en-GB"
+        },
+        {
+          "id": "bm_lewis",
+          "sid": 27,
+          "name": "Lewis",
+          "language": "en-GB"
+        },
+        {
+          "id": "zf_xiaobei",
+          "sid": 45,
+          "name": "Xiaobei",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zf_xiaoni",
+          "sid": 46,
+          "name": "Xiaoni",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zf_xiaoxiao",
+          "sid": 47,
+          "name": "Xiaoxiao",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zf_xiaoyi",
+          "sid": 48,
+          "name": "Xiaoyi",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunjian",
+          "sid": 49,
+          "name": "Yunjian",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunxi",
+          "sid": 50,
+          "name": "Yunxi",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunxia",
+          "sid": 51,
+          "name": "Yunxia",
+          "language": "zh-CN"
+        },
+        {
+          "id": "zm_yunyang",
+          "sid": 52,
+          "name": "Yunyang",
+          "language": "zh-CN"
+        }
+      ]
+    }
+  ]
+}

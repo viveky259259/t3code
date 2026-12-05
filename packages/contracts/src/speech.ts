@@ -362,3 +362,148 @@ export const SpeechStreamEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),
 ]);
 export type SpeechStreamEvent = typeof SpeechStreamEvent.Type;
+
+// Spoken output (T3-VOICE-LOOP.md revision 6, section 14.8).
+
+export const SpeechOutputSource = Schema.Literals(["off", "local", "cloud"]);
+export type SpeechOutputSource = typeof SpeechOutputSource.Type;
+/** `openai` uses the OpenAI key already saved for transcription; `custom` is any OpenAI-compatible service. */
+export const SpeechOutputCloudProvider = Schema.Literals(["openai", "custom"]);
+export type SpeechOutputCloudProvider = typeof SpeechOutputCloudProvider.Type;
+/** Where this device plays speech. Barge-in by voice runs only on headphones. */
+export const SpeechOutputRoute = Schema.Literals(["auto", "headphones", "speakers"]);
+export type SpeechOutputRoute = typeof SpeechOutputRoute.Type;
+export const SpeechOutputSpeed = Schema.Finite.check(
+  Schema.isGreaterThanOrEqualTo(0.5),
+  Schema.isLessThanOrEqualTo(2),
+);
+/** An http(s) base URL such as `http://127.0.0.1:8880/v1`, or empty. */
+export const SpeechOutputBaseUrl = Schema.String.check(
+  Schema.isMaxLength(2048),
+  Schema.isPattern(/^(https?:\/\/[^\s]+)?$/i),
+);
+export const SPEECH_OUTPUT_OPENAI_MODELS = ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"] as const;
+export const SPEECH_OUTPUT_OPENAI_VOICES = [
+  "alloy",
+  "ash",
+  "ballad",
+  "coral",
+  "echo",
+  "fable",
+  "nova",
+  "onyx",
+  "sage",
+  "shimmer",
+  "verse",
+] as const;
+
+export const SpeechOutputSettings = Schema.Struct({
+  source: SpeechOutputSource.pipe(Schema.withDecodingDefault(Effect.succeed("local" as const))),
+  /** Empty means the catalog's recommended voice model. */
+  localModelId: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** A voice name from that model's list; empty means its default voice. */
+  localVoice: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  cloudProvider: SpeechOutputCloudProvider.pipe(
+    Schema.withDecodingDefault(Effect.succeed("openai" as const)),
+  ),
+  cloudModel: Schema.String.check(Schema.isMaxLength(160)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("gpt-4o-mini-tts")),
+  ),
+  cloudVoice: Schema.String.check(Schema.isMaxLength(160)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("alloy")),
+  ),
+  customBaseUrl: SpeechOutputBaseUrl.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  speed: SpeechOutputSpeed.pipe(Schema.withDecodingDefault(Effect.succeed(1))),
+});
+export type SpeechOutputSettings = typeof SpeechOutputSettings.Type;
+export const SpeechOutputSettingsPatch = Schema.Struct({
+  source: Schema.optionalKey(SpeechOutputSource),
+  localModelId: Schema.optionalKey(Schema.String),
+  localVoice: Schema.optionalKey(Schema.String),
+  cloudProvider: Schema.optionalKey(SpeechOutputCloudProvider),
+  cloudModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  cloudVoice: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  customBaseUrl: Schema.optionalKey(SpeechOutputBaseUrl),
+  speed: Schema.optionalKey(SpeechOutputSpeed),
+});
+
+export const SpeechVoiceModelId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(160),
+);
+export const EnvironmentVoice = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  language: Schema.String,
+});
+export type EnvironmentVoice = typeof EnvironmentVoice.Type;
+export const EnvironmentVoiceModelState = Schema.Literals([
+  "available",
+  "downloading",
+  "installed",
+]);
+export const EnvironmentVoiceModel = Schema.Struct({
+  id: SpeechVoiceModelId,
+  name: Schema.String,
+  description: Schema.String,
+  size: Schema.Finite,
+  languages: Schema.Array(Schema.String),
+  voices: Schema.Array(EnvironmentVoice),
+  defaultVoice: Schema.String,
+  recommended: Schema.Boolean,
+  license: Schema.String,
+  state: EnvironmentVoiceModelState,
+  downloaded: Schema.optionalKey(Schema.Finite),
+  active: Schema.Boolean,
+});
+export type EnvironmentVoiceModel = typeof EnvironmentVoiceModel.Type;
+export const EnvironmentVoiceModels = Schema.Struct({
+  models: Schema.Array(EnvironmentVoiceModel),
+  /** Whether `/api/voice/speak` can speak with the current settings. */
+  ready: Schema.Boolean,
+  /** Whether this environment can run local voices at all. */
+  localSupported: Schema.Boolean,
+});
+export type EnvironmentVoiceModels = typeof EnvironmentVoiceModels.Type;
+export const EnvironmentVoiceModelRequest = Schema.Struct({ modelId: SpeechVoiceModelId });
+
+const SPEECH_OUTPUT_MAX_CHARS = 2_000;
+export const EnvironmentSpeakRequest = Schema.Struct({
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(SPEECH_OUTPUT_MAX_CHARS)),
+});
+export type EnvironmentSpeakRequest = typeof EnvironmentSpeakRequest.Type;
+
+export const SpeechOutputErrorReason = Schema.Literals([
+  "off",
+  "missing-voice",
+  "missing-key",
+  "unreadable-key",
+  "rejected-key",
+  "rate-limit",
+  "unavailable",
+]);
+export type SpeechOutputErrorReason = typeof SpeechOutputErrorReason.Type;
+export class SpeechOutputError extends Schema.TaggedError<SpeechOutputError>()(
+  "SpeechOutputError",
+  { reason: SpeechOutputErrorReason },
+  { httpApiStatus: 422 },
+) {
+  override get message() {
+    switch (this.reason) {
+      case "off":
+        return "Speech output is off. Turn it on in Settings → Voice.";
+      case "missing-voice":
+        return "No voice is downloaded yet. Download one in Settings → Voice.";
+      case "missing-key":
+        return "Add an API key for the speech output service in Settings → Voice.";
+      case "unreadable-key":
+        return "Couldn’t read the speech output API key. Unlock the vault or update the key in Settings → Voice.";
+      case "rejected-key":
+        return "The speech output service rejected its API key. Check it in Settings → Voice.";
+      case "rate-limit":
+        return "The speech output service reached a usage limit. Try again later.";
+      case "unavailable":
+        return "Couldn’t make speech right now. Try again later.";
+    }
+  }
+}

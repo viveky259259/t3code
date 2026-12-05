@@ -8,6 +8,7 @@ import {
   EnvironmentHttpApi,
   type EnvironmentSpeechModels,
   EnvironmentVoiceBodyLimit,
+  type ServerSettingsError,
   SPEECH_MAX_OPTIONS_BYTES,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
@@ -25,6 +26,7 @@ import {
 } from "../auth/http.ts";
 import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
+import * as SpeechOutput from "./SpeechOutput.ts";
 import * as SpeechService from "./SpeechService.ts";
 
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
@@ -56,6 +58,25 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
     }),
   );
 
+const mapSpeechOutputError = <A, R>(
+  effect: Effect.Effect<
+    A,
+    | SpeechOutput.SpeechOutputBusyError
+    | SpeechOutput.SpeechOutputModelNotFoundError
+    | SpeechOutput.SpeechOutputOperationError
+    | ServerSettingsError,
+    R
+  >,
+) =>
+  effect.pipe(
+    Effect.catchTags({
+      SpeechOutputBusyError: () => failEnvironmentInvalidRequest("speech_busy"),
+      SpeechOutputModelNotFoundError: () => failEnvironmentInvalidRequest("invalid_command"),
+      SpeechOutputOperationError: (error) => failEnvironmentInternal("internal_error", error),
+      ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
+    }),
+  );
+
 // A linked model's origin is a path on this machine; only filesystem readers may see it.
 // Untraced: it runs inside each handler's own span.
 const withoutHostPaths = Effect.fnUntraced(function* <Fields extends EnvironmentSpeechModels>({
@@ -78,6 +99,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const speech = yield* SpeechService.SpeechService;
     const cloud = yield* CloudSpeech.CloudSpeech;
     const postProcessing = yield* SpeechPostProcessing.SpeechPostProcessing;
+    const output = yield* SpeechOutput.SpeechOutput;
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
       scope: AuthEnvironmentScope = AuthOrchestrationOperateScope,
@@ -225,6 +247,60 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             .transcribe(decoded.value.pcm, decoded.value.options)
             .pipe(mapSpeechError);
           return { text };
+        }),
+      )
+      .handle(
+        "voiceModels",
+        Effect.fn("environment.voice.voiceModels")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* output.models.pipe(mapSpeechOutputError);
+        }),
+      )
+      .handle(
+        "downloadVoiceModel",
+        Effect.fn("environment.voice.downloadVoiceModel")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* output.download(args.payload.modelId).pipe(mapSpeechOutputError);
+        }),
+      )
+      .handle(
+        "cancelVoiceModelDownload",
+        Effect.fn("environment.voice.cancelVoiceModelDownload")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* output.cancelDownload(args.payload.modelId).pipe(mapSpeechOutputError);
+        }),
+      )
+      .handle(
+        "removeVoiceModel",
+        Effect.fn("environment.voice.removeVoiceModel")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* output.remove(args.payload.modelId).pipe(mapSpeechOutputError);
+        }),
+      )
+      .handle(
+        "speechOutputKeys",
+        Effect.fn("environment.voice.speechOutputKeys")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* output.keys.pipe(
+            Effect.catch((error) => failEnvironmentInternal("internal_error", error)),
+          );
+        }),
+      )
+      .handle(
+        "setSpeechOutputKey",
+        Effect.fn("environment.voice.setSpeechOutputKey")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          yield* output
+            .setCustomKey(args.payload.key)
+            .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+        }),
+      )
+      .handle(
+        "speak",
+        Effect.fn("environment.voice.speak")(function* (args) {
+          // The same scope as transcription: whoever may dictate here may hear answers.
+          yield* guard(args.endpoint.name);
+          return yield* output.speak(args.payload.text);
         }),
       )
       .handle(

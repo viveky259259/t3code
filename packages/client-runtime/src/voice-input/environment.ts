@@ -331,3 +331,88 @@ export const removeEnvironmentSpeechModel = (prepared: PreparedConnection, model
     path: (urls) => urls.removeModel(),
     run: ({ client, headers }) => client.removeModel({ headers, payload: { modelId } }),
   });
+
+// Spoken output (T3-VOICE-LOOP.md revision 6).
+
+export const getEnvironmentVoiceModels = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.voiceModels(),
+    run: ({ client, headers }) => client.voiceModels({ headers }),
+  });
+
+export const downloadEnvironmentVoiceModel = (prepared: PreparedConnection, modelId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.downloadVoiceModel(),
+    timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
+    run: ({ client, headers }) => client.downloadVoiceModel({ headers, payload: { modelId } }),
+  });
+
+export const cancelEnvironmentVoiceModelDownload = (
+  prepared: PreparedConnection,
+  modelId: string,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.cancelVoiceModelDownload(),
+    run: ({ client, headers }) =>
+      client.cancelVoiceModelDownload({ headers, payload: { modelId } }),
+  });
+
+export const removeEnvironmentVoiceModel = (prepared: PreparedConnection, modelId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.removeVoiceModel(),
+    run: ({ client, headers }) => client.removeVoiceModel({ headers, payload: { modelId } }),
+  });
+
+export const getSpeechOutputKeys = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.speechOutputKeys(),
+    run: ({ client, headers }) => client.speechOutputKeys({ headers }),
+  });
+
+export const setSpeechOutputCustomKey = (
+  prepared: PreparedConnection,
+  key: SettingsSecretValue | null,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.setSpeechOutputKey(),
+    run: ({ client, headers }) =>
+      client.setSpeechOutputKey({
+        headers,
+        payload: { key: typeof key === "string" ? Redacted.make(key) : key },
+      }),
+  });
+
+/** WAV audio of `text`, spoken with the environment's speech output settings. */
+export const speakEnvironmentText = (
+  prepared: PreparedConnection,
+  text: string,
+  canSend?: () => boolean,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    // A local voice may load its model on first use.
+    timeoutMs: 120_000,
+    ...(canSend ? { canSend } : {}),
+    path: (urls) => urls.speak(),
+    run: ({ client, headers }) => client.speak({ headers, payload: { text } }),
+  });

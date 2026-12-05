@@ -12,6 +12,13 @@ export {
   type VoiceRecorderStatus,
 } from "./controller.ts";
 export {
+  cancelEnvironmentVoiceModelDownload,
+  downloadEnvironmentVoiceModel,
+  getEnvironmentVoiceModels,
+  getSpeechOutputKeys,
+  removeEnvironmentVoiceModel,
+  setSpeechOutputCustomKey,
+  speakEnvironmentText,
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
   getEnvironmentSpeechModels,

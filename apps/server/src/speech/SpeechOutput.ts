@@ -276,7 +276,7 @@ const make = Effect.gen(function* () {
         const loadedVoice = await voiceFor(model.id, files);
         return await loadedVoice.speak(text, voice.sid, settings.speechOutput.speed);
       },
-      catch: (cause) => cause,
+      catch: (cause) => new SpeechOutputOperationError({ operation: "speak", cause }),
     }).pipe(
       Effect.tapError((cause) => Effect.logWarning("Local voice failed to speak", cause)),
       Effect.mapError(() => new SpeechOutputError({ reason: "unavailable" })),

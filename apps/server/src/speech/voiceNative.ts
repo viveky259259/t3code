@@ -49,7 +49,8 @@ process.on("message", async (message) => {
       if (!tts) throw new Error("No voice is loaded.");
       const text = normalizeSpeechText(message.text, (word) => known.has(word));
       const audio = text
-        ? await tts.generateAsync({ text, sid: message.sid, speed: message.speed })
+        ? // Electron's V8 forbids external buffers, so the engine must copy the audio out.
+          await tts.generateAsync({ text, sid: message.sid, speed: message.speed, enableExternalBuffer: false })
         : { samples: new Float32Array(0), sampleRate: tts.sampleRate };
       reply({ ok: true, samples: audio.samples, sampleRate: audio.sampleRate });
     }

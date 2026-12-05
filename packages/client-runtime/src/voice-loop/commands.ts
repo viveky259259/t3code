@@ -107,6 +107,32 @@ const NORMAL_MODE_PHRASES: readonly string[] = [
   "leave command mode",
 ];
 
+// Revision 6: drill-down into the last answer (section 5, step 2), and skipping speech.
+// "Continue" is left out on purpose: people say it to the agent.
+const MORE_PHRASES: readonly string[] = ["tell me more", "more", "go on", "what else", "read more"];
+const FILES_PHRASES: readonly string[] = [
+  "which files",
+  "what files",
+  "what changed",
+  "which files changed",
+  "what files changed",
+  "list the files",
+];
+const FAILURES_PHRASES: readonly string[] = [
+  "what failed",
+  "what broke",
+  "what went wrong",
+  "why did it fail",
+];
+const SKIP_PHRASES: readonly string[] = [
+  "skip",
+  "skip it",
+  "skip that",
+  "stop talking",
+  "quiet",
+  "be quiet",
+];
+
 export type LoopCommandKind =
   | "stop"
   | "sleep"
@@ -116,7 +142,11 @@ export type LoopCommandKind =
   | "scratch-last"
   | "heard"
   | "command-mode"
-  | "normal-mode";
+  | "normal-mode"
+  | "more"
+  | "files"
+  | "failures"
+  | "skip";
 
 /** The escape, recovery or mode command an utterance is, if it is one. */
 export function loopCommand(text: string): LoopCommandKind | null {
@@ -130,6 +160,10 @@ export function loopCommand(text: string): LoopCommandKind | null {
   if (HEARD_PHRASES.includes(said)) return "heard";
   if (COMMAND_MODE_PHRASES.includes(said)) return "command-mode";
   if (NORMAL_MODE_PHRASES.includes(said)) return "normal-mode";
+  if (MORE_PHRASES.includes(said)) return "more";
+  if (FILES_PHRASES.includes(said)) return "files";
+  if (FAILURES_PHRASES.includes(said)) return "failures";
+  if (SKIP_PHRASES.includes(said)) return "skip";
   return null;
 }
 

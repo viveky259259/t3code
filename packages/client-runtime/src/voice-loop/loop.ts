@@ -1,13 +1,16 @@
 // The hands-free loop reducer (section 3, rows T1–T31, S1–S6; section 14.3,
-// rows P1–P7; revision 5 adds T26–T31, earcons and the listen modes). Pure: step(state, event, now) → { state, effects }. No timers
+// rows P1–P7; revision 5 adds T26–T31, earcons and the listen modes; revision 6
+// adds T32–T39: barge-in on headphones, ear-first answers and the echo guard). Pure: step(state, event, now) → { state, effects }. No timers
 // and no I/O; the web driver turns effects into calls and feeds events back.
 
 import {
+  answerLayers,
   codeNeededPrompt,
   commandOnlyPrompt,
   confirmPrompt,
   consentToast,
   detailPrompt,
+  drillDownSpeech,
   FATAL_ERROR_CODES,
   heardPrompt,
   listenModePrompt,
@@ -96,6 +99,10 @@ export function initialState(profile: VoiceProfile = LOCAL_PROFILE, now = 0): Lo
     lastHeard: null,
     pauseAfterSpeech: false,
     countdownBeep: null,
+    output: "speakers",
+    bargeIn: false,
+    answer: null,
+    speaking: null,
     recorder: "idle",
     rec: 0,
     releaseSeq: 0,
@@ -207,7 +214,32 @@ class Step {
   }
 
   stopSpeaking() {
-    if (this.s.mode === "playing") this.emit({ type: "stopSpeaking" });
+    if (this.s.mode === "playing") {
+      this.emit({ type: "stopSpeaking" });
+      this.clipEnded();
+    }
+  }
+
+  /** The clip stopped or ended: the barge meter goes off (I4), and the echo window starts (I16). */
+  clipEnded() {
+    if (this.s.bargeIn) {
+      this.emit({ type: "disarmBargeIn" });
+      this.s.bargeIn = false;
+    }
+    if (this.s.speaking && this.s.speaking.endedAt === null)
+      this.s.speaking = { ...this.s.speaking, endedAt: this.now };
+  }
+
+  /** T16 / T34 / T35: after a clip, the echo tail; none on headphones by default. */
+  echoTail(headphones: boolean) {
+    const tail = headphones ? this.c.echoTailHeadphonesMs : this.c.echoTailMs;
+    if (tail <= 0) {
+      this.s.echoUntil = null;
+      this.resumeListening();
+      return;
+    }
+    this.s.mode = "echo-tail";
+    this.s.echoUntil = this.now + tail;
   }
 
   awaitReleased() {
@@ -228,6 +260,7 @@ class Step {
     this.cancelRecording();
     if (this.s.mode === "playing" || this.s.mode === "echo-tail")
       this.emit({ type: "stopSpeaking" });
+    this.clipEnded();
     this.s.speakQueue = [];
     this.s.echoUntil = null;
     this.s.sendReason = null;
@@ -303,8 +336,8 @@ class Step {
     return true;
   }
 
-  /** Start (or restart) recording; the recorder must be idle (I3). */
-  startRecorder() {
+  /** Start (or restart) recording; the recorder must be idle (I3). `preRoll` only from T33. */
+  startRecorder(preRoll = false) {
     const owner = this.s.ownerKey;
     if (owner === null || this.s.recorder !== "idle") return;
     const destination = destinationOf(this.s.profile);
@@ -313,7 +346,13 @@ class Step {
     const sameSession =
       this.s.session?.owner === owner && this.s.session.destination === destination;
     if (sameSession) {
-      this.emit({ type: "startRecording", owner, rec: this.s.rec, profile: this.s.profile });
+      this.emit({
+        type: "startRecording",
+        owner,
+        rec: this.s.rec,
+        profile: this.s.profile,
+        ...(preRoll ? { preRoll: true } : {}),
+      });
     } else {
       this.s.session = { owner, destination };
       this.emit({ type: "startSession", owner, rec: this.s.rec, profile: this.s.profile });
@@ -350,6 +389,12 @@ class Step {
     }
     this.s.mode = "playing";
     this.emit({ type: "speak", text: next.text, tts });
+    this.s.speaking = { text: next.text, endedAt: null };
+    // T32: on headphones, a level-only meter listens for you speaking over T3.
+    if (this.s.output === "headphones" && this.c.bargeIn) {
+      this.emit({ type: "armBargeIn" });
+      this.s.bargeIn = true;
+    }
   }
 
   clearPendingGrants(except?: string) {
@@ -445,6 +490,7 @@ export function step(
       if (s.recorder !== "idle") {
         t.cancelRecording();
         if (s.mode === "playing" || s.mode === "echo-tail") t.emit({ type: "stopSpeaking" });
+        t.clipEnded();
         s.speakQueue = [];
         t.settle("pause");
       } else {
@@ -607,9 +653,18 @@ export function step(
     case "routed": {
       if (!t.current(event) || s.mode !== "finishing" || event.result.kind !== "consumed") break;
       s.consecutiveErrors = 0;
-      const action = event.result.action;
+      // I14: asleep, routing only yields wake or ignored; re-check, so a forged action can't act.
+      const action: RouteAction =
+        s.listenMode === "asleep" && !["wake", "ignored", "echo"].includes(event.result.action.kind)
+          ? { kind: "ignored" }
+          : event.result.action;
       // "What did you hear?" reports the utterance before it; asleep, nothing is kept.
-      if (event.heard !== undefined && action.kind !== "heard" && action.kind !== "ignored")
+      if (
+        event.heard !== undefined &&
+        action.kind !== "heard" &&
+        action.kind !== "ignored" &&
+        action.kind !== "echo"
+      )
         s.lastHeard = event.heard;
       const after = doAction(t, action); // T7
       // I5: typed into while this utterance was heard: typing wins, hands-free pauses.
@@ -698,14 +753,19 @@ export function step(
 
     case "turnStarted":
       s.turnRunning = true; // T24
+      s.answer = null; // T36: a new turn forgets the old answer
       break;
 
     case "turnEnded": {
       s.turnRunning = false; // T14
       if (!isActive(s.mode)) break;
+      // T36: keep the layers for drill-down; a failed turn keeps only its files and failures.
+      const layers = answerLayers(event.answer, event.facts, t.c.resolve);
+      s.answer =
+        event.outcome === "completed" ? { ...layers, next: 1 } : { ...layers, layers: [], next: 0 };
       if (event.outcome === "completed" && !config.speakAnswers) break;
       t.enqueue(
-        turnEndedSpeech(event.outcome, event.answer, t.c.resolve),
+        turnEndedSpeech(event.outcome, event.answer, t.c.resolve, event.facts),
         event.outcome === "completed" ? "summary" : "status",
       );
       break;
@@ -713,14 +773,46 @@ export function step(
 
     case "spoken": {
       if (s.mode !== "playing") break;
-      s.mode = "echo-tail"; // T16
-      s.echoUntil = now + config.echoTailMs;
       s.lastActivityAt = now;
+      const headphones = s.bargeIn; // T34 when the meter was armed, else T16
+      t.clipEnded();
+      t.echoTail(headphones);
+      break;
+    }
+
+    case "skipSpeech": {
+      if (s.mode !== "playing") break;
+      // T35: stop the clip; whatever else is queued still plays after the tail.
+      const headphones = s.bargeIn;
+      t.stopSpeaking();
+      t.echoTail(headphones);
+      break;
+    }
+
+    case "barged": {
+      if (s.mode !== "playing" || !s.bargeIn) break;
+      // T33: you spoke over T3 on headphones. Stop it, record with the pre-roll,
+      // and let the queue wait until this utterance is routed. No echo tail.
+      t.stopSpeaking();
+      s.mode = "hearing";
+      s.speech = { since: now, quietSince: null };
+      s.lastActivityAt = now;
+      t.startRecorder(true);
+      break;
+    }
+
+    case "outputChanged": {
+      s.output = event.route; // T38
+      if (event.route === "speakers" && s.bargeIn) {
+        t.emit({ type: "disarmBargeIn" });
+        s.bargeIn = false;
+      }
       break;
     }
 
     case "speakFailed": {
       if (s.mode !== "playing") break;
+      t.clipEnded();
       if (!s.speakFailedToasted) {
         s.speakFailedToasted = true;
         t.emit({ type: "toast", message: toastText("speak-failed", t.c.resolve) });
@@ -787,6 +879,7 @@ export function step(
       // T20
       t.cancelRecording();
       if (s.mode === "playing" || s.mode === "echo-tail") t.emit({ type: "stopSpeaking" });
+      t.clipEnded();
       s.held = null;
       s.speakQueue = [];
       s.echoUntil = null;
@@ -856,7 +949,11 @@ function doAction(t: Step, action: RouteAction): After {
   const keepGrantFor =
     action.kind === "confirm" || action.kind === "grant-pending" ? action.requestId : undefined;
   // I2: a pending grant is dropped by any other utterance, except an inspection (revision 5).
-  const inspection = action.kind === "inspect" || (action.kind === "heard" && s.requests.size > 0);
+  // Revision 6: an echo is T3's own voice, not an utterance; it changes nothing (I16).
+  const inspection =
+    action.kind === "inspect" ||
+    action.kind === "echo" ||
+    (action.kind === "heard" && s.requests.size > 0);
   if (!inspection) t.clearPendingGrants(keepGrantFor);
   switch (action.kind) {
     case "answer": {
@@ -1013,6 +1110,22 @@ function doAction(t: Step, action: RouteAction): After {
     case "command-only":
       t.earcon("refused");
       t.enqueue(commandOnlyPrompt(t.c.resolve), "status");
+      return "listen";
+    case "more":
+    case "files":
+    case "failures": {
+      // T37: the next layer of the last answer, its files, or its failures.
+      t.enqueue(drillDownSpeech(action.kind, s.answer, t.c.resolve), "summary");
+      if (action.kind === "more" && s.answer && s.answer.next < s.answer.layers.length)
+        s.answer = { ...s.answer, next: s.answer.next + 1 };
+      return "listen";
+    }
+    case "skip":
+      // Mostly after a barge: drop queued summaries and status, keep request prompts.
+      s.speakQueue = s.speakQueue.filter((item) => item.priority === "request");
+      return "listen";
+    case "echo":
+      // T39: dropped before routing; nothing else happens.
       return "listen";
     case "send": {
       // I1 and I5: a voice send needs a held message and no open request.

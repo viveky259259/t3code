@@ -1,9 +1,7 @@
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
-import type { RequestInfo, TurnOutcome } from "./types.ts";
-
-const MAX_SUMMARY_WORDS = 40;
+import type { AnswerLayers, RequestInfo, TurnFacts, TurnOutcome } from "./types.ts";
 
 export type RefusalHint = "approval" | "question" | "nothing-to-confirm";
 
@@ -109,26 +107,150 @@ export function turnEndedSpeech(
   outcome: TurnOutcome,
   answer: string | undefined,
   resolve: MFunctionType = mFallback,
+  facts?: TurnFacts,
 ): string | null {
   if (outcome !== "completed") return resolve(msg("The turn failed. Details are on screen."));
-  if (!answer || answer.trim() === "") return null;
-  return spokenSummary(answer, resolve);
+  const hasAnswer = answer !== undefined && answer.trim() !== "";
+  if (!hasAnswer && !facts) return null;
+  return answerLayers(answer, facts, resolve).layers[0] ?? null;
 }
 
-// Phase 3 replaces this with a real summary; for now the first sentences, capped.
-function spokenSummary(answer: string, resolve: MFunctionType = mFallback): string {
-  const plain = answer
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/[#*_>]+/g, " ")
+// Revision 6, section 5.1: ear-first answers.
+
+/** One breath: the headline stays within this many words. */
+const HEADLINE_WORDS = 25;
+const MAX_FILES = 5;
+const INLINE_CODE_WORDS = 3;
+/** Tunable: commands whose program is a test runner. */
+const TEST_COMMAND =
+  /\b(?:vitest|jest|pytest|mocha|rspec|phpunit|ava)\b|(?:^|\s)(?:npm|pnpm|yarn|bun|vp|cargo|go|deno|dotnet|mix|swift)\s+(?:run\s+)?test\b/;
+const KEY_LIKE =
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,})\b/g;
+const URL = /https?:\/\/[^\s<>()]+/g;
+const STACK_FRAME =
+  /^\s*(?:at\s+\S.*(?:\(|\s)\S+:\d+(?::\d+)?\)?|File ".*", line \d+.*|Traceback \(most recent call last\):)\s*$/;
+const DIFF_MARK = /^(?:diff --git |@@ |index [0-9a-f]+\.\.|\+\+\+ |--- )/m;
+
+/**
+ * I15: text T3 may say aloud. Code blocks, diffs and stack traces are dropped;
+ * long inline code becomes "some code", links "a link", keys and tokens "a key".
+ */
+export function speakable(text: string, resolve: MFunctionType = mFallback): string {
+  const someCode = resolve(msg("some code"));
+  const aLink = resolve(msg("a link"));
+  const aKey = resolve(msg("a key"));
+  const paragraphs = text
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n\n")
+    .split(/\n\s*\n/)
+    .filter((paragraph) => !DIFF_MARK.test(paragraph))
+    .map((paragraph) =>
+      paragraph
+        .split("\n")
+        .filter((line) => !STACK_FRAME.test(line))
+        .join(" "),
+    );
+  return paragraphs
+    .join(" ")
+    .replace(URL, (url) => {
+      const tail = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
+      return aLink + tail;
+    })
+    .replace(KEY_LIKE, aKey)
+    .replace(/`([^`]*)`/g, (_match, code: string) =>
+      code.trim().split(/\s+/).length > INLINE_CODE_WORDS ? someCode : code.trim(),
+    )
+    .replace(/`/g, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/[#*>]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const sentences = plain.match(/[^.!?]+[.!?]+/g) ?? [plain];
-  const words = sentences.slice(0, 2).join(" ").trim().split(" ");
-  const capped = words.slice(0, MAX_SUMMARY_WORDS).join(" ");
-  return words.length > MAX_SUMMARY_WORDS
-    ? resolve(msg("{summary}… Details are on screen.", { summary: capped }))
-    : capped;
+}
+
+function sentencesOf(text: string): string[] {
+  return (text.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [])
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 0);
+}
+
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
+}
+
+function spokenFiles(paths: readonly string[], resolve: MFunctionType): string[] {
+  const parts = paths.map((path) => path.split(/[\\/]/).filter(Boolean));
+  const base = (segments: string[]) => segments.at(-1) ?? "";
+  const names = parts.map((segments) => {
+    const name = base(segments);
+    const clash = parts.filter((other) => base(other) === name).length > 1;
+    return clash && segments.length > 1 ? segments.slice(-2).join("/") : name;
+  });
+  if (names.length <= MAX_FILES) return names;
+  return [
+    ...names.slice(0, MAX_FILES),
+    resolve(msg("and {count} more", { count: names.length - MAX_FILES })),
+  ];
+}
+
+function failedCommands(facts: TurnFacts | undefined, resolve: MFunctionType): string[] {
+  if (!facts) return [];
+  return facts.commands
+    .filter((run) => run.exitCode !== null && run.exitCode !== 0)
+    .map((run) => {
+      const words = run.command.trim().split(/\s+/);
+      const second = words[1] && !words[1].startsWith("-") ? ` ${words[1]}` : "";
+      return resolve(msg("{command} failed.", { command: `${words[0] ?? ""}${second}` }));
+    });
+}
+
+/** Section 5.1: the headline, then the rest two sentences at a time, plus files and failures. */
+export function answerLayers(
+  answer: string | undefined,
+  facts: TurnFacts | undefined,
+  resolve: MFunctionType = mFallback,
+): AnswerLayers {
+  const head = [resolve(msg("Done."))];
+  const changed = facts?.changedFiles.length ?? 0;
+  if (changed === 1) head.push(resolve(msg("Changed 1 file.")));
+  else if (changed > 1) head.push(resolve(msg("Changed {count} files.", { count: changed })));
+  const tests = (facts?.commands ?? []).filter((run) => TEST_COMMAND.test(run.command));
+  if (tests.some((run) => run.exitCode !== null && run.exitCode !== 0))
+    head.push(resolve(msg("Tests failed.")));
+  else if (tests.some((run) => run.exitCode === 0)) head.push(resolve(msg("Tests pass.")));
+
+  const sentences = sentencesOf(answer ? speakable(answer, resolve) : "");
+  const first = sentences[0];
+  let rest = sentences;
+  if (first && wordCount([...head, first].join(" ")) <= HEADLINE_WORDS) {
+    head.push(first);
+    rest = sentences.slice(1);
+  }
+  const layers = [head.join(" ")];
+  for (let index = 0; index < rest.length; index += 2)
+    layers.push(rest.slice(index, index + 2).join(" "));
+  return {
+    layers,
+    files: spokenFiles(facts?.changedFiles ?? [], resolve),
+    failures: failedCommands(facts, resolve),
+  };
+}
+
+export function drillDownSpeech(
+  kind: "more" | "files" | "failures",
+  answer: (AnswerLayers & { next: number }) | null,
+  resolve: MFunctionType = mFallback,
+): string {
+  if (kind === "files") {
+    return answer && answer.files.length > 0
+      ? resolve(msg("Changed: {files}.", { files: answer.files.join(", ") }))
+      : resolve(msg("No files changed."));
+  }
+  if (kind === "failures") {
+    return answer && answer.failures.length > 0
+      ? answer.failures.join(" ")
+      : resolve(msg("Nothing failed."));
+  }
+  const layer = answer?.layers[answer.next];
+  return layer ?? resolve(msg("Nothing more to read."));
 }
 
 export type ToastKind =

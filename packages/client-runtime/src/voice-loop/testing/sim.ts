@@ -131,7 +131,7 @@ export class Sim {
    */
   utter(text: string, profiles: VoiceProfile[] = []) {
     this.speakAndStop();
-    const result = route(text, this.state, profiles);
+    const result = route(text, this.state, profiles, this.now);
     if (result.kind === "consumed") {
       this.send({ type: "routed", result, heard: text, ...this.tag() });
     } else {

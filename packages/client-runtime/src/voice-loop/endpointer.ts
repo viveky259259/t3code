@@ -101,6 +101,20 @@ export function rearm(state: EndpointerState): EndpointerState {
   return { ...createEndpointer(state.armedAt), quiet: state.quiet, floor: state.floor };
 }
 
+/**
+ * Revision 6 (T33): a recording started by a barge begins mid-utterance. The
+ * detector starts in the speaking phase, keeping a learned floor if there is one,
+ * so the usual quiet rule ends the utterance.
+ */
+export function startedSpeaking(
+  previous: EndpointerState | null,
+  since: number,
+  c: EndpointerConfig = DEFAULT_ENDPOINTER,
+): EndpointerState {
+  const base = previous ? rearm(previous) : createEndpointer(since - c.seedMs);
+  return { ...base, phase: "speaking", speechSince: since };
+}
+
 /** Which source ends speech for a profile's provider (section 14.3). */
 export function endpointingSource(
   capabilities: { stt?: { endpointing: "client" | "server" } } | undefined,
@@ -222,4 +236,81 @@ export function stepEndpointer(
     s.quietSince = null;
   }
   return { state: s, output: null };
+}
+
+// Revision 6, section 4: barge-in on headphones. A level-only detector for the
+// clip now playing; the driver feeds it the barge meter and raises `barged`.
+
+export type BargeConfig = {
+  /** The floor is taken from the levels in the first part of the clip. */
+  floorMs: number;
+  /** About 24 dB over the floor. */
+  factor: number;
+  min: number;
+  cap: number;
+  /** Three times the speech-start time, so a cough or a click doesn't count. */
+  holdMs: number;
+};
+
+export const DEFAULT_BARGE: BargeConfig = {
+  floorMs: 300,
+  factor: 16,
+  min: 0.08,
+  cap: 0.6,
+  holdMs: 300,
+};
+
+export class BargeDetector {
+  private startedAt: number | null = null;
+  private seed: number[] = [];
+  private floor: number | null = null;
+  private aboveSince: number | null = null;
+  private lastAt: number | null = null;
+  private fired = false;
+  private readonly config: BargeConfig;
+
+  constructor(config: BargeConfig = DEFAULT_BARGE) {
+    this.config = config;
+  }
+
+  /** A new clip: forget the floor and any speech heard so far. */
+  reset() {
+    this.startedAt = null;
+    this.seed = [];
+    this.floor = null;
+    this.aboveSince = null;
+    this.lastAt = null;
+    this.fired = false;
+  }
+
+  /** Feed one level reading; true exactly once, when the barge is heard. */
+  push(level: number, now: number): boolean {
+    if (this.fired) return false;
+    // Each reading stands for the time since the one before (≈ 50 ms on the web, 80 ms on the phone).
+    const interval = this.lastAt === null ? 0 : now - this.lastAt;
+    this.lastAt = now;
+    if (this.startedAt === null) this.startedAt = now;
+    if (this.floor === null) {
+      if (now - this.startedAt < this.config.floorMs) {
+        this.seed.push(level);
+        return false;
+      }
+      const sorted = [...this.seed].sort((a, b) => a - b);
+      this.floor = sorted[Math.floor(sorted.length / 2)] ?? 0;
+    }
+    const threshold = Math.min(
+      this.config.cap,
+      Math.max(this.floor * this.config.factor, this.config.min),
+    );
+    if (level <= threshold) {
+      this.aboveSince = null;
+      return false;
+    }
+    if (this.aboveSince === null) this.aboveSince = now;
+    if (now - this.aboveSince + interval >= this.config.holdMs) {
+      this.fired = true;
+      return true;
+    }
+    return false;
+  }
 }

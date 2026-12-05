@@ -463,3 +463,60 @@ describe("driver against T3's sharp edges (agy driver review)", () => {
     clean(world);
   });
 });
+
+describe("revision 6: barge-in on headphones, end to end", () => {
+  it("speaking over a summary stops it, records with pre-roll, and the utterance is routed", async () => {
+    const world = new FakeWorld();
+    const driver = await start(world);
+    driver.dispatch({ type: "outputChanged", route: "headphones" });
+    driver.dispatch({ type: "turnEnded", outcome: "completed", answer: "One. Two. Three." });
+    await flush();
+    NodeAssert.equal(world.audible(), 1);
+    NodeAssert.ok(world.meter, "meter armed with the clip");
+    await world.meterLevels(0.01, 300); // the meter's floor
+    await world.meterLevels(0.02, 200); // T3's voice leaking a little: no barge
+    NodeAssert.equal(world.audible(), 1);
+    await world.meterLevels(0.5, 350); // you speak
+    NodeAssert.equal(world.audible(), 0, "clip stopped");
+    NodeAssert.equal(world.meterHeld, 1, "the meter held the pre-roll");
+    NodeAssert.equal(world.meter, null, "meter off");
+    NodeAssert.equal(world.recorder.starts.at(-1)?.preRoll, true);
+    NodeAssert.equal(driver.getState().mode, "hearing");
+    world.recorder.nextTranscript = "tell me more";
+    await world.levels(0.3, 200);
+    await world.quiet(900);
+    await flush();
+    await flush();
+    NodeAssert.equal(world.spoken.at(-1)?.text, "Two. Three.");
+    clean(world);
+  });
+
+  it("on speakers the meter never runs and a clip can't be talked over", async () => {
+    const world = new FakeWorld();
+    const driver = await start(world);
+    driver.dispatch({ type: "turnEnded", outcome: "completed", answer: "One." });
+    await flush();
+    NodeAssert.equal(world.meter, null);
+    await world.meterLevels(0.5, 500);
+    NodeAssert.equal(world.audible(), 1);
+    NodeAssert.equal(driver.getState().mode, "playing");
+    clean(world);
+  });
+
+  it("the echo guard drops T3's own words that come back after a clip", async () => {
+    const world = new FakeWorld();
+    const driver = await start(world);
+    driver.dispatch({
+      type: "requestsChanged",
+      list: [approval("a", { summary: "Run npm test" })],
+    });
+    await flush();
+    await world.endClip();
+    await world.quiet(400); // the echo tail
+    // The tail's last words, heard right after it (within 2 s of the clip's end).
+    await world.say("say approve or decline", 250);
+    NodeAssert.deepEqual(world.answers, []);
+    NodeAssert.equal(driver.getState().requests.get("a")?.misses, 0);
+    clean(world);
+  });
+});

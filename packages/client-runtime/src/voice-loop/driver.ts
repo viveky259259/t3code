@@ -4,9 +4,13 @@
 // `finally` that a synchronous cancel() from its error callback would skip.
 
 import {
+  BargeDetector,
+  type BargeConfig,
   createEndpointer,
+  DEFAULT_BARGE,
   DEFAULT_ENDPOINTER,
   rearm,
+  startedSpeaking,
   stepEndpointer,
   type EndpointerConfig,
   type EndpointerInput,
@@ -59,7 +63,8 @@ export interface RecorderSink {
  */
 export interface RecorderPort {
   start(
-    request: { owner: string; profile: VoiceProfile; newSession: boolean },
+    /** `preRoll` (revision 6, T33): put the barge meter's last 300 ms in front of the recording. */
+    request: { owner: string; profile: VoiceProfile; newSession: boolean; preRoll?: boolean },
     sink: RecorderSink,
   ): Promise<void> | void;
   stop(): void;
@@ -92,6 +97,17 @@ export interface Ports {
     toast(message: string): void;
     requestConsent(profile: VoiceProfile): void;
   };
+  /**
+   * Revision 6: the level-only mic meter used while T3 speaks on headphones.
+   * It reports levels and keeps the last 300 ms for the pre-roll; it sends no
+   * audio anywhere (I4). Optional: without it, barge-in never fires.
+   */
+  bargeMeter?: {
+    arm(onLevel: (v: number) => void): void;
+    disarm(): void;
+    /** A barge was heard: keep the audio from the pre-roll on for the recorder (T33). */
+    hold?(): void;
+  };
   clock: {
     now(): number;
     setInterval(fn: () => void, ms: number): unknown;
@@ -110,6 +126,8 @@ export type DriverOptions = {
   tickMs?: number;
   /** A start with no answer from the recorder after this long is an error. */
   startTimeoutMs?: number;
+  /** Revision 6: the barge detector's numbers (section 4). */
+  barge?: BargeConfig;
 };
 
 export type Driver = {
@@ -129,6 +147,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
   const endpointing = options.endpointing ?? (() => "level" as const);
   const profiles = options.profiles ?? (() => []);
   const listeners = new Set<(state: LoopState) => void>();
+  const bargeDetector = new BargeDetector(options.barge ?? DEFAULT_BARGE);
 
   let state = initialState(options.initialProfile ?? LOCAL_PROFILE, ports.clock.now());
   let snapshot = { state, at: ports.clock.now() };
@@ -229,7 +248,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
         // draft (I6). A blank one goes on so T3 reports no-speech (T9).
         if (!current(tag) || state.mode !== "finishing") return "consumed";
         if (raw.trim() === "") return "message";
-        const result = route(raw, state, profiles());
+        const result = route(raw, state, profiles(), ports.clock.now());
         heard = raw;
         if (result.kind === "message")
           return result.text === undefined ? "message" : { message: result.text };
@@ -304,7 +323,14 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
       case "startRecording": {
         const tag = { owner: effect.owner, rec: effect.rec };
         const newSession = effect.type === "startSession";
-        prepareDetector(newSession);
+        const preRoll = effect.type === "startRecording" && effect.preRoll === true;
+        if (preRoll) {
+          // T33: the utterance began over T3's voice; detect its end, not its start.
+          detector = startedSpeaking(detector, ports.clock.now(), endpointerConfig);
+          lastLevel = null;
+        } else {
+          prepareDetector(newSession);
+        }
         pendingStart = { tag, at: ports.clock.now() };
         const failed = () => {
           if (current(tag)) {
@@ -314,7 +340,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
         };
         call(async () =>
           ports.recorder.start(
-            { owner: effect.owner, profile: effect.profile, newSession },
+            { owner: effect.owner, profile: effect.profile, newSession, preRoll },
             sinkFor(tag),
           ),
         ).catch(failed);
@@ -385,6 +411,21 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
       case "requestConsent":
         ports.ui.requestConsent(effect.profile);
         return;
+      case "armBargeIn": {
+        // T32: a fresh detector per clip; it fires `barged` once (T33).
+        bargeDetector.reset();
+        ports.bargeMeter?.arm((v) => {
+          if (disposed || state.mode !== "playing" || !state.bargeIn) return;
+          if (bargeDetector.push(v, ports.clock.now())) {
+            ports.bargeMeter?.hold?.();
+            later({ type: "barged" });
+          }
+        });
+        return;
+      }
+      case "disarmBargeIn":
+        ports.bargeMeter?.disarm();
+        return;
       case "earcon":
         ports.speech.earcon?.(effect.kind);
         return;
@@ -437,6 +478,7 @@ export function createDriver(ports: Ports, options: DriverOptions = {}): Driver 
     submission += 1;
     clip += 1;
     pendingStart = null;
+    ports.bargeMeter?.disarm();
     if (ticker !== null) ports.clock.clearInterval(ticker);
     ticker = null;
     listeners.clear();

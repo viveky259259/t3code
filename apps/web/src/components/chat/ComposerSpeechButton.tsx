@@ -146,8 +146,11 @@ export function ComposerHandsFreeButton(props: {
   countdownSeconds: number | null;
   disabled?: boolean;
   onToggle(): void;
+  /** Revision 6 (T35): while T3 speaks, a click skips the clip instead of turning off. */
+  onSkip?(): void;
 }) {
   const gt = useGT();
+  const speaking = props.on && props.mode === "playing" && props.onSkip !== undefined;
   const status = !props.on
     ? null
     : props.mode === "paused"
@@ -162,12 +165,16 @@ export function ComposerHandsFreeButton(props: {
               ? gt("Hearing you")
               : props.mode === "listening"
                 ? gt("Listening")
-                : gt("Working");
+                : speaking
+                  ? gt("Speaking")
+                  : gt("Working");
   const label = !props.on
     ? gt("Start hands-free voice")
-    : props.mode === "paused"
-      ? gt("Resume hands-free voice")
-      : gt("Stop hands-free voice");
+    : speaking
+      ? gt("Skip what T3 is saying")
+      : props.mode === "paused"
+        ? gt("Resume hands-free voice")
+        : gt("Stop hands-free voice");
   return (
     <ShortcutTooltip label={label} shortcut={null}>
       <Button
@@ -180,7 +187,9 @@ export function ComposerHandsFreeButton(props: {
         disabled={props.disabled}
         onPointerDown={keepFocus}
         onClick={() => {
-          if (!props.disabled) props.onToggle();
+          if (props.disabled) return;
+          if (speaking) props.onSkip?.();
+          else props.onToggle();
         }}
         className="shrink-0"
       >

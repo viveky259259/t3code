@@ -5,6 +5,7 @@ import type {
   VoiceInputErrorCode,
   VoiceTranscriptionOptions,
 } from "@t3tools/client-runtime/voice-input";
+import { bargeMeter } from "./bargeMeter";
 import { requestMicrophone } from "./requestMicrophone";
 import workletUrl from "./pcmWorklet.ts?worker&url";
 import { msg } from "gt-react";
@@ -31,6 +32,11 @@ export function createBrowserPcmCapture(
   let durationTimer: ReturnType<typeof setTimeout> | undefined;
   let signal: AbortSignal | undefined;
   let feed: ((pcm: Float32Array) => void) | undefined;
+  // Revision 6 (T33): a recording that starts on a barge begins with the meter's held
+  // audio; live chunks wait until it is in, so the order is kept.
+  let awaitingPreRoll = false;
+  let pendingLive: Float32Array<ArrayBuffer>[] = [];
+  let preRollDone: Promise<void> = Promise.resolve();
   let stopped:
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
@@ -49,6 +55,8 @@ export function createBrowserPcmCapture(
     stopped = undefined;
     chunks = [];
     feed = undefined;
+    awaitingPreRoll = false;
+    pendingLive = [];
     input.onLevel(0);
   };
   // The worklet counts samples and the timer counts time; record() arms one report for both.
@@ -116,7 +124,8 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
+          if (awaitingPreRoll) pendingLive.push(data);
+          else if (feed) feed(data);
           else chunks.push(data);
         };
         node.onprocessorerror = () => {
@@ -142,6 +151,18 @@ export function createBrowserPcmCapture(
       }
     },
     record: ({ forDuration }) => {
+      awaitingPreRoll = true;
+      const recordingSignal = signal;
+      preRollDone = bargeMeter.takePreRoll().then((preRoll) => {
+        if (recordingSignal !== signal || recordingSignal?.aborted) return;
+        awaitingPreRoll = false;
+        const deliver = (pcm: Float32Array<ArrayBuffer>) => {
+          if (feed) feed(pcm);
+          else chunks.push(pcm);
+        };
+        if (preRoll && preRoll.length > 0) deliver(new Float32Array(preRoll));
+        for (const pcm of pendingLive.splice(0)) deliver(pcm);
+      });
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       worklet?.port.postMessage("start");
       durationTimer = setTimeout(reachLimit, forDuration * 1_000);
@@ -163,6 +184,7 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
+        await preRollDone;
         if (!feed && chunks.length) {
           const blob = new Blob(chunks, { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);

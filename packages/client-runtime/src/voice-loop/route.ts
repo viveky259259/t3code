@@ -1,4 +1,4 @@
-// Section 5: the escape first (step 0, revision 5), then a request is answered
+// Section 5: the echo guard first (step −1, revision 6), then the escape (step 0, revision 5), then a request is answered
 // or refused, then loop commands, then command-only mode, then a message. The
 // driver routes inside the controller's routeTranscript hook and dispatches the
 // result in the same tick; the reducer re-checks safety anyway.
@@ -33,11 +33,44 @@ export function spokenSwitch(text: string, profiles: readonly VoiceProfile[]): V
   return null;
 }
 
+/** Revision 6 (section 6): how long after T3 stops speaking an echo is still possible. */
+const ECHO_WINDOW_MS = 2000;
+/** An echo needs this many words; shorter answers ("approve", "no") always pass. */
+const ECHO_MIN_WORDS = 3;
+const ECHO_OVERLAP = 0.8;
+
+/**
+ * Step −1 (I16): the transcript is T3's own voice coming back. True when it has
+ * three words or more, 80 % of which appear, in order, in what T3 is saying or
+ * said in the last 2 s.
+ */
+export function isEcho(text: string, speaking: LoopState["speaking"], now: number): boolean {
+  if (!speaking) return false;
+  if (speaking.endedAt !== null && now - speaking.endedAt > ECHO_WINDOW_MS) return false;
+  const words = normalizedWords(text);
+  if (words.length < ECHO_MIN_WORDS) return false;
+  const said = normalizedWords(speaking.text);
+  let at = 0;
+  let found = 0;
+  for (const word of words) {
+    const index = said.indexOf(word, at);
+    if (index === -1) continue;
+    found += 1;
+    at = index + 1;
+  }
+  return found >= Math.ceil(words.length * ECHO_OVERLAP);
+}
+
+/** `now` turns on the echo guard; the driver always passes it. */
 export function route(
   text: string,
-  state: Pick<LoopState, "requests" | "held"> & Partial<Pick<LoopState, "listenMode">>,
+  state: Pick<LoopState, "requests" | "held"> & Partial<Pick<LoopState, "listenMode" | "speaking">>,
   profiles: readonly VoiceProfile[] = [],
+  now?: number,
 ): RouteResult {
+  // Step −1: T3's own voice never answers anything (I16).
+  if (now !== undefined && isEcho(text, state.speaking ?? null, now))
+    return { kind: "consumed", action: { kind: "echo" } };
   const command = loopCommand(text);
   // Step 0: asleep, only "wake up" counts; awake, the escape works even over a request.
   if (state.listenMode === "asleep") {
@@ -106,6 +139,10 @@ export function route(
     case "read-back":
     case "scratch-last":
     case "heard":
+    case "more":
+    case "files":
+    case "failures":
+    case "skip":
       return { kind: "consumed", action: { kind: command } };
     case "command-mode":
       return { kind: "consumed", action: { kind: "listen-mode", mode: "command" } };

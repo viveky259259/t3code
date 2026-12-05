@@ -1,5 +1,5 @@
 // Section 7 and 14.5: random event sequences through the reducer, checking
-// I1–I13 after every step. Includes stale tags, stale releases, events in the
+// I1–I16 after every step. Includes stale tags, stale releases, events in the
 // wrong mode, forged routing results and profile/grant churn.
 
 import * as NodeAssert from "node:assert/strict";
@@ -67,6 +67,30 @@ const UTTERANCES = [
   "always allow",
   "don't approve",
   "maybe yes",
+  // Revision 6: drill-down, skip, and T3's own words coming back.
+  "tell me more",
+  "which files?",
+  "what failed?",
+  "skip",
+  "say approve or decline",
+  "done changed three files tests pass",
+];
+/** Revision 6 (I15): answers full of things that must never be read aloud. */
+const ANSWERS = [
+  "It works now.",
+  "Fixed. ```ts\nconst token = 1;\n``` See https://example.com/x and sk-abcdefghijklmnopqrstuvwxyz0123.",
+  "Error: boom\n    at run (src/a.ts:1:2)\n\ndiff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new",
+  "Use `const value = compute(input, options) ?? fallback` and ghp_ABCDEFGHIJKLMNOPQRSTUVWX0123.",
+];
+const FORBIDDEN_SPOKEN = [
+  "```",
+  "https://",
+  "sk-",
+  "ghp_",
+  "@@",
+  "+new",
+  "at run (",
+  "const token",
 ];
 const START_EFFECTS = new Set<Effect["type"]>(["startSession", "startRecording"]);
 const RECORDER_EFFECTS = new Set<Effect["type"]>([
@@ -108,7 +132,7 @@ function naturalEvent(r: () => number, s: LoopState, now: number): LoopEvent | n
       if (serverEndpointing) return r() < 0.5 ? { type: "speechEnded", ...tag } : { type: "tick" };
       return r() < 0.85 ? { type: "speechEnded", ...tag } : { type: "speechTooShort", ...tag };
     case "finishing": {
-      const result = route(pick(UTTERANCES), s, PROFILES);
+      const result = route(pick(UTTERANCES), s, PROFILES, now);
       if (result.kind === "consumed") return { type: "routed", result, heard: "words", ...tag };
       const start = s.held && r() < 0.6 ? s.held.start + s.held.text.length : Math.floor(r() * 40);
       return { type: "committed", start, text: " words", heard: "words", ...tag };
@@ -116,6 +140,9 @@ function naturalEvent(r: () => number, s: LoopState, now: number): LoopEvent | n
     case "sending":
       return { type: "submitted" };
     case "playing":
+      // Revision 6: a barge (heard only when armed), a skip, or the clip ends.
+      if (r() < 0.15) return { type: "barged" };
+      if (r() < 0.05) return { type: "skipSpeech" };
       return r() < 0.9 ? { type: "spoken" } : { type: "speakFailed" };
     case "echo-tail":
       return { type: "tick" };
@@ -158,7 +185,7 @@ function randomEvent(r: () => number, s: LoopState, now: number): LoopEvent {
   if (roll < 0.46) {
     // Mostly what the driver would route; sometimes a forged action.
     if (r() < 0.7) {
-      const result = route(pick(UTTERANCES), s, PROFILES);
+      const result = route(pick(UTTERANCES), s, PROFILES, now);
       if (result.kind === "consumed") return { type: "routed", result, ...tag };
       return {
         type: "committed",
@@ -183,6 +210,9 @@ function randomEvent(r: () => number, s: LoopState, now: number): LoopEvent {
       { kind: "send" },
       { kind: "cancel" },
       { kind: "switch", profile: pick(PROFILES) },
+      { kind: "echo" },
+      { kind: "more" },
+      { kind: "skip" },
     ];
     return { type: "routed", result: { kind: "consumed", action: pick(actions) }, ...tag };
   }
@@ -201,7 +231,17 @@ function randomEvent(r: () => number, s: LoopState, now: number): LoopEvent {
     return {
       type: "turnEnded",
       outcome: pick(["completed", "failed", "stopped"]),
-      answer: "It works now.",
+      answer: pick(ANSWERS),
+      ...(r() < 0.5
+        ? {
+            facts: {
+              changedFiles: ["src/a.ts", "src/b.ts"].filter(() => r() < 0.7),
+              commands: [
+                { command: pick(["npm test", "cargo test", "ls"]), exitCode: pick([0, 1, null]) },
+              ],
+            },
+          }
+        : {}),
     };
   if (roll < 0.75) return { type: "spoken" };
   if (roll < 0.76) return { type: "speakFailed" };
@@ -214,11 +254,16 @@ function randomEvent(r: () => number, s: LoopState, now: number): LoopEvent {
       requests: REQUESTS.filter(() => r() < 0.3),
     };
   if (roll < 0.96) return { type: "profileChanged", profile: pick(PROFILES) };
-  if (roll < 0.98)
+  if (roll < 0.975)
     return {
       type: "grantsChanged",
       grantedProfiles: PROFILES.filter(() => r() < 0.7).map((p) => p.id),
     };
+  // Revision 6: output changes, skips and barges at any time.
+  if (roll < 0.985)
+    return { type: "outputChanged", route: pick(["headphones", "speakers"] as const) };
+  if (roll < 0.99) return { type: "skipSpeech" };
+  if (roll < 0.995) return { type: "barged" };
   return { type: "consentDismissed" };
 }
 
@@ -242,6 +287,8 @@ type Ctx = {
   /** A Send click is waiting for its release. */
   manualArmed: boolean;
   cloudFallback: boolean;
+  /** Revision 6: the suite's own model of the barge meter, from effects only. */
+  meter: boolean;
 };
 
 const CLOUD_PROFILES = new Set(["OpenAI", "ElevenLabs"]);
@@ -320,8 +367,10 @@ function checkStep(p: LoopState, e: LoopEvent, s: LoopState, fx: Effect[], ctx: 
     const inspection =
       e.type === "routed" &&
       e.result.kind === "consumed" &&
-      (e.result.action.kind === "inspect" || e.result.action.kind === "heard") &&
-      p.requests.size > 0;
+      (((e.result.action.kind === "inspect" || e.result.action.kind === "heard") &&
+        p.requests.size > 0) ||
+        // Revision 6 (I16): an echo is not an utterance and keeps everything as it was.
+        e.result.action.kind === "echo");
     for (const [id, request] of s.requests) {
       if (id !== keep && !inspection)
         NodeAssert.equal(request.pendingGrant, null, `I2 grant kept ${where()}`);
@@ -347,6 +396,51 @@ function checkStep(p: LoopState, e: LoopEvent, s: LoopState, fx: Effect[], ctx: 
   if (s.mode === "playing" || s.mode === "echo-tail") {
     NodeAssert.notEqual(ctx.mic, "active", `I4 ${where()}`);
     NodeAssert.ok(!fx.some((f) => RECORDER_EFFECTS.has(f.type)), `I4 ${where()}`);
+  }
+  // Revision 6 (I4 on headphones): only the level meter runs while T3 speaks, only on
+  // headphones, and the recorder starts from playing only after the clip is stopped (T33).
+  for (const f of fx) {
+    if (f.type === "armBargeIn") {
+      NodeAssert.ok(s.mode === "playing" && s.output === "headphones", `I4 meter ${where()}`);
+      ctx.meter = true;
+    }
+    if (f.type === "disarmBargeIn") ctx.meter = false;
+  }
+  if (ctx.meter)
+    NodeAssert.ok(s.mode === "playing" && s.output === "headphones", `I4 meter left on ${where()}`);
+  if (p.mode === "playing" && fx.some((f) => START_EFFECTS.has(f.type))) {
+    const stopAt = fx.findIndex((f) => f.type === "stopSpeaking");
+    const startAt = fx.findIndex((f) => START_EFFECTS.has(f.type));
+    // T34 (the clip ended), T35 (skipped) or T33 (barge); the last two stop the clip first.
+    const spokenEnd = e.type === "spoken";
+    NodeAssert.ok(spokenEnd || (stopAt !== -1 && stopAt < startAt), `I4 barge order ${where()}`);
+    NodeAssert.ok(
+      spokenEnd || e.type === "barged" || e.type === "skipSpeech",
+      `I4 start from playing ${where()}`,
+    );
+  }
+  for (const f of fx)
+    if (f.type === "startRecording" && f.preRoll)
+      NodeAssert.ok(e.type === "barged" && p.output === "headphones", `I4 pre-roll ${where()}`);
+  // I15: never read code, diffs, stack traces, links or keys aloud.
+  for (const f of fx)
+    if (f.type === "speak")
+      for (const bad of FORBIDDEN_SPOKEN)
+        NodeAssert.ok(!f.text.includes(bad), `I15 spoke ${bad}: ${f.text} ${where()}`);
+  // I16: an echo changes nothing: no answer, no grant change, nothing sent or said.
+  if (
+    utterance &&
+    e.type === "routed" &&
+    e.result.kind === "consumed" &&
+    e.result.action.kind === "echo"
+  ) {
+    for (const f of fx)
+      NodeAssert.ok(
+        ["awaitReleased", "setEditorFrozen"].includes(f.type),
+        `I16 echo acted: ${f.type} ${where()}`,
+      );
+    for (const [id, request] of p.requests)
+      NodeAssert.equal(s.requests.get(id)?.pendingGrant, request.pendingGrant, `I16 ${where()}`);
   }
   for (const f of fx) if (f.type === "speak") NodeAssert.equal(s.mode, "playing", `I4 ${where()}`);
   // Revision 5: no earcon over our own speech.
@@ -460,6 +554,7 @@ function fuzz(seed: number, profile: VoiceProfile, config: LoopConfig, steps: nu
     awaitOpen: false,
     manualArmed: false,
     cloudFallback: config.fallback?.location === "cloud",
+    meter: false,
   };
   for (let i = 0; i < steps; i++) {
     now += Math.floor(r() * (r() < 0.2 ? 6000 : 800));
@@ -470,7 +565,7 @@ function fuzz(seed: number, profile: VoiceProfile, config: LoopConfig, steps: nu
   }
 }
 
-describe("invariants I1–I13 under random event sequences", () => {
+describe("invariants I1–I16 under random event sequences", () => {
   const configs: [string, LoopConfig][] = [
     ["default", DEFAULT_CONFIG],
     ["delay 0", { ...DEFAULT_CONFIG, sendDelayMs: 0 }],
@@ -482,6 +577,8 @@ describe("invariants I1–I13 under random event sequences", () => {
       "cloud fallback (must be ignored)",
       { ...DEFAULT_CONFIG, fallback: { profile: ELEVEN, location: "cloud" } },
     ],
+    ["headphones echo tail 200 ms", { ...DEFAULT_CONFIG, echoTailHeadphonesMs: 200 }],
+    ["barge-in off", { ...DEFAULT_CONFIG, bargeIn: false }],
   ];
   it.each(configs)("%s: Local profile", (_name, config) => {
     for (let seed = 1; seed <= 300; seed++) fuzz(seed, LOCAL_PROFILE, config, 300);

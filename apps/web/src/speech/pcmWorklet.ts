@@ -6,6 +6,9 @@ declare class AudioWorkletProcessor {
 }
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
 
+/** How long a held barge pre-roll may grow while T3's recorder starts. */
+const HOLD_SECONDS = 3;
+
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   private readonly resampler = new PcmResampler(sampleRate);
   private chunk = new Float32Array(8_000);
@@ -17,12 +20,40 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
   private levelEnergy = 0;
   private level = 0;
   private readonly meterOnly: boolean;
+  // Revision 6: the barge meter keeps the last `preRollMs` of 16 kHz audio in a ring.
+  // "hold" keeps everything from there on (up to HOLD_SECONDS) and "take" posts it.
+  private readonly ring: Float32Array;
+  private ringAt = 0;
+  private ringFilled = 0;
+  private held: Float32Array[] | null = null;
+  private heldSamples = 0;
 
-  constructor(options?: { readonly processorOptions?: { readonly meterOnly?: boolean } }) {
+  constructor(options?: {
+    readonly processorOptions?: { readonly meterOnly?: boolean; readonly preRollMs?: number };
+  }) {
     super();
     this.meterOnly = options?.processorOptions?.meterOnly === true;
+    const preRollMs = options?.processorOptions?.preRollMs ?? 0;
+    this.ring = new Float32Array(Math.max(0, Math.round((16_000 * preRollMs) / 1000)));
     this.port.onmessage = ({ data }) => {
       if (data === "start") this.recording = true;
+      if (data === "hold" && this.held === null) {
+        this.held = [this.ringContents()];
+        this.heldSamples = this.held[0]!.length;
+      }
+      if (data === "take") {
+        const parts = this.held ?? [this.ringContents()];
+        const total = parts.reduce((sum, part) => sum + part.length, 0);
+        const preRoll = new Float32Array(total);
+        let at = 0;
+        for (const part of parts) {
+          preRoll.set(part, at);
+          at += part.length;
+        }
+        this.held = null;
+        this.recording = false;
+        this.port.postMessage({ preRoll }, [preRoll.buffer]);
+      }
       if (data === "stop") {
         this.recording = false;
         if (!this.meterOnly && !this.flushed) this.append(this.resampler.flush());
@@ -32,6 +63,28 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         this.port.postMessage("stopped");
       }
     };
+  }
+
+  private ringContents(): Float32Array {
+    const out = new Float32Array(this.ringFilled);
+    const start =
+      (this.ringAt - this.ringFilled + this.ring.length) % Math.max(1, this.ring.length);
+    for (let i = 0; i < this.ringFilled; i++) out[i] = this.ring[(start + i) % this.ring.length]!;
+    return out;
+  }
+
+  private keep(pcm: Float32Array) {
+    if (this.held !== null) {
+      if (this.heldSamples >= 16_000 * HOLD_SECONDS) return;
+      this.held.push(pcm.slice());
+      this.heldSamples += pcm.length;
+      return;
+    }
+    for (const sample of pcm) {
+      this.ring[this.ringAt] = sample;
+      this.ringAt = (this.ringAt + 1) % this.ring.length;
+      this.ringFilled = Math.min(this.ringFilled + 1, this.ring.length);
+    }
   }
 
   private publish() {
@@ -77,6 +130,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
       }
     }
     if (!this.meterOnly) this.append(this.resampler.push(mono));
+    else if (this.ring.length > 0) this.keep(this.resampler.push(mono));
     return true;
   }
 }

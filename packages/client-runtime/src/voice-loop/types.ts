@@ -123,6 +123,27 @@ export type EarconKind =
   | "sleep"
   | "wake";
 
+/** Revision 6: where speech plays. An unknown device counts as speakers (I4). */
+export type OutputRoute = "headphones" | "speakers";
+
+/** Revision 6: what a finished turn did, for the headline and drill-down (section 5.1). */
+export type TurnFacts = {
+  /** Paths of the files the turn changed. */
+  changedFiles: readonly string[];
+  /** Commands the turn ran; `exitCode` is null while unknown. */
+  commands: readonly { command: string; exitCode: number | null }[];
+};
+
+/** Revision 6: section 5.1's layers of a finished turn. */
+export type AnswerLayers = {
+  /** The headline first, then a little more each time. */
+  layers: string[];
+  /** Changed file names, for "which files?". */
+  files: string[];
+  /** Failed commands, for "what failed?". */
+  failures: string[];
+};
+
 /**
  * The mic as the loop knows it, so I3 (start only after release) is checkable:
  * active after a start, releasing after stop or cancel until `released`.
@@ -154,6 +175,14 @@ export type LoopState = {
   pauseAfterSpeech: boolean;
   /** T30: the countdown second that last beeped. */
   countdownBeep: number | null;
+  // Revision 6.
+  output: OutputRoute;
+  /** The barge meter is armed for the clip now playing (T32). */
+  bargeIn: boolean;
+  /** The last finished turn, for drill-down (T36, T37); `next` is the layer "tell me more" reads. */
+  answer: (AnswerLayers & { next: number }) | null;
+  /** What T3 is saying or last said, for the echo guard (I16). */
+  speaking: { text: string; endedAt: number | null } | null;
 
   // Bookkeeping the table needs but section 3.1 leaves implicit.
   recorder: RecorderState;
@@ -210,6 +239,13 @@ export type RouteAction =
   | { kind: "listen-mode"; mode: "normal" | "command" }
   /** Command-only mode: a message without "tell it". */
   | { kind: "command-only" }
+  /** Revision 6: drill-down into the last answer (T37), and skipping queued speech. */
+  | { kind: "more" }
+  | { kind: "files" }
+  | { kind: "failures" }
+  | { kind: "skip" }
+  /** Revision 6: the transcript matched what T3 is saying or just said (T39, I16). */
+  | { kind: "echo" }
   | { kind: "send" }
   | { kind: "cancel" }
   | { kind: "stop" }
@@ -245,7 +281,7 @@ export type LoopEvent =
   | { type: "manualSend" }
   | { type: "requestsChanged"; list: RequestInfo[] }
   | { type: "turnStarted" }
-  | { type: "turnEnded"; outcome: TurnOutcome; answer?: string }
+  | { type: "turnEnded"; outcome: TurnOutcome; answer?: string; facts?: TurnFacts }
   | { type: "spoken" }
   | { type: "speakFailed" }
   | { type: "submitted" }
@@ -254,11 +290,18 @@ export type LoopEvent =
   | { type: "profileChanged"; profile: VoiceProfile }
   | { type: "grantsChanged"; grantedProfiles: string[] }
   /** The consent dialog for a waiting profile was closed without a grant. */
-  | { type: "consentDismissed" };
+  | { type: "consentDismissed" }
+  /** Revision 6: the output device or the output setting changed (T38). */
+  | { type: "outputChanged"; route: OutputRoute }
+  /** Revision 6: a click, the shortcut or Escape while T3 speaks (T35). */
+  | { type: "skipSpeech" }
+  /** Revision 6: the barge detector heard you over T3 (section 4, T33). */
+  | { type: "barged" };
 
 export type Effect =
   | { type: "startSession"; owner: string; rec: number; profile: VoiceProfile }
-  | { type: "startRecording"; owner: string; rec: number; profile: VoiceProfile }
+  /** `preRoll` puts the barge meter's last 300 ms in front of the recording (T33). */
+  | { type: "startRecording"; owner: string; rec: number; profile: VoiceProfile; preRoll?: boolean }
   | { type: "stopRecording" }
   | { type: "cancelRecording" }
   | { type: "awaitReleased"; seq: number }
@@ -273,7 +316,10 @@ export type Effect =
   | { type: "setEditorFrozen"; frozen: boolean }
   | { type: "unlockAudio" }
   | { type: "earcon"; kind: EarconKind }
-  | { type: "requestConsent"; profile: VoiceProfile };
+  | { type: "requestConsent"; profile: VoiceProfile }
+  /** Revision 6: the level-only meter that hears a barge; it sends no audio (I4). */
+  | { type: "armBargeIn" }
+  | { type: "disarmBargeIn" };
 
 export type LoopConfig = {
   /** `voiceSendDelaySeconds` in ms. 0 sends as soon as the text is in. */
@@ -297,6 +343,10 @@ export type LoopConfig = {
   resolve: MFunctionType;
   /** Revision 5: short tones for listening, holding, sent and the like. */
   earcons: boolean;
+  /** Revision 6: speaking over T3 on headphones stops it (T33). */
+  bargeIn: boolean;
+  /** Revision 6: the echo tail on headphones (section 6). */
+  echoTailHeadphonesMs: number;
 };
 
 export const DEFAULT_CONFIG: LoopConfig = {
@@ -309,6 +359,8 @@ export const DEFAULT_CONFIG: LoopConfig = {
   maxUtteranceMs: 60_000,
   resolve: mFallback,
   earcons: true,
+  bargeIn: true,
+  echoTailHeadphonesMs: 0,
 };
 
 export const LOCAL_PROFILE: VoiceProfile = {

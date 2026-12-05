@@ -57,7 +57,7 @@ type Mic = "idle" | "preparing" | "recording" | "transcribing" | "discarding" | 
 class FakeRecorder implements RecorderPort {
   mic: Mic = "idle";
   sink: RecorderSink | null = null;
-  starts: { owner: string; profile: VoiceProfile; newSession: boolean }[] = [];
+  starts: { owner: string; profile: VoiceProfile; newSession: boolean; preRoll?: boolean }[] = [];
   violations: string[] = [];
   /** What the next stop() transcribes. Empty = no speech. */
   nextTranscript = "";
@@ -82,7 +82,7 @@ class FakeRecorder implements RecorderPort {
   }
 
   start(
-    request: { owner: string; profile: VoiceProfile; newSession: boolean },
+    request: { owner: string; profile: VoiceProfile; newSession: boolean; preRoll?: boolean },
     sink: RecorderSink,
   ) {
     if (this.world.audible() > 0) this.violations.push("recording while a clip plays");
@@ -231,6 +231,9 @@ export class FakeWorld {
   clips: { text: string; stopped: boolean; resolve: () => void; reject: () => void }[] = [];
   speechFails = false;
   speechThrows = false;
+  /** Revision 6: the barge meter's level callback while armed. */
+  meter: ((v: number) => void) | null = null;
+  meterHeld = 0;
   maxOverlapRecording = 0;
 
   get draft() {
@@ -309,7 +312,29 @@ export class FakeWorld {
         requestConsent: (profile) => this.consentAsked.push(profile.id),
       },
       clock: this.clock,
+      bargeMeter: {
+        arm: (onLevel) => {
+          if (this.recorder.mic !== "idle")
+            this.recorder.violations.push("meter armed while recording");
+          this.meter = onLevel;
+        },
+        disarm: () => {
+          this.meter = null;
+        },
+        hold: () => {
+          this.meterHeld += 1;
+        },
+      },
     };
+  }
+
+  /** Revision 6: feed the barge meter every 50 ms while it is armed. */
+  async meterLevels(v: number, ms: number) {
+    for (let t = 0; t < ms; t += 50) {
+      this.clock.advance(50);
+      this.meter?.(v);
+      await flush(4);
+    }
   }
 
   /** Feed mic levels every 50 ms. */

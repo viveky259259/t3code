@@ -1951,6 +1951,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       resolveLabel: m,
     }),
     turnRunning: canInterrupt,
+    threadRef: routeThreadRef,
+    environmentId,
     submitRef: submitComposerRef,
     removeSpan: (start, text) =>
       void applyPromptReplacementStable(start, start + text.length, "", {
@@ -3958,6 +3960,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         countdownSeconds={handsFree.view.countdownSeconds}
                         disabled={handsFreeBlocked}
                         onToggle={handsFree.toggle}
+                        onSkip={handsFree.skipSpeech}
                       />
                     ) : null}
                     {speechInput.available && !handsFree.on ? (

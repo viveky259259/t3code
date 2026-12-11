@@ -18,8 +18,7 @@ import { useVoiceIndicatorSlot } from "./voiceIndicatorSlot";
  */
 export function GlobalVoiceInputIndicator() {
   const gt = useGT();
-  const { prepared, grantId, cloudProvider, cloudModel } = useVoiceTranscriptionDestination();
-  const session = useRetainedVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
+  const session = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
   const { target } = useVoiceInputSessionSnapshot(session);
   const ownerKey = target?.ownerKey ?? null;
   const voice = useVoiceState(ownerKey);
